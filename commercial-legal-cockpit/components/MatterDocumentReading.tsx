@@ -34,14 +34,40 @@ type ReadingImpact = {
   determination: "supported" | "cannot_be_determined";
 };
 
+type ReadingCalendarEntry = {
+  id: string;
+  kind: "fact" | "inference" | "assumption";
+  domain: string;
+  description: string;
+  date: string | null;
+  operative: boolean;
+  basis: string;
+  depends_on: string[];
+  citations: ReadingFact["citations"];
+};
+
 type ReadingResponse = {
   disclaimer: string;
   notes: string[];
   warnings: string[];
   operativeStatusUncertain: boolean;
   facts: ReadingFact[];
+  calendar?: ReadingCalendarEntry[];
   impacts: ReadingImpact[];
 };
+
+const CALENDAR_TOPICS: Record<string, string> = {
+  general: "Agreement date",
+  pricing: "Price anniversary",
+  notice: "Notice",
+  termination: "Termination notice",
+  forecast: "End-of-life notice",
+  excess_and_obsolete: "Excess-and-obsolete notice",
+};
+
+function calendarTopic(entry: ReadingCalendarEntry): string {
+  return CALENDAR_TOPICS[entry.domain] ?? "Deadline";
+}
 
 const box = {
   background: "white",
@@ -228,6 +254,39 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 </li>
               ))}
             </ul>
+            <section aria-labelledby={`matter-reading-calendar-${matterId}`} data-testid="matter-reading-calendar">
+              <h3 id={`matter-reading-calendar-${matterId}`} style={{ margin: "14px 0 4px", fontSize: 15 }}>Notice calendar</h3>
+              <p style={{ margin: "0 0 6px", fontSize: 13, color: "#3d4a55" }}>
+                Dates appear only when the cited text states them or they can be counted from dates and day counts the
+                text states. Every other deadline is listed as undated with the reason. Nothing here sends a notice.
+              </p>
+              {(reading.calendar ?? []).length === 0 ? (
+                <p data-testid="matter-reading-calendar-empty">The reading found no notice dates or deadlines.</p>
+              ) : (
+                <ul>
+                  {(reading.calendar ?? []).map((entry) => (
+                    <li key={entry.id} data-testid="matter-reading-calendar-entry">
+                      <strong data-testid="matter-reading-calendar-date">
+                        {entry.date ? <time dateTime={entry.date}>{entry.date}</time> : "Undated"}
+                      </strong>
+                      {" · "}
+                      {calendarTopic(entry)}
+                      {" — "}
+                      {readingFactLabel(entry, reading.operativeStatusUncertain)}
+                      {entry.description}
+                      {entry.basis ? <small style={{ display: "block" }}>{entry.date ? "How this date was found" : "Why it is undated"}: {entry.basis}</small> : null}
+                      {entry.citations.map((citation, index) => (
+                        <blockquote key={index} data-testid="matter-reading-calendar-quote">
+                          {citation.quote}
+                          <footer>{citation.originalFilename}{citation.section ? ` · Section ${citation.section}` : ""}{citation.sourceDocumentId ? ` · Source ${citation.sourceDocumentId}` : ""}</footer>
+                        </blockquote>
+                      ))}
+                      {entry.depends_on.length > 0 ? <small style={{ display: "block" }}>Source statements: {entry.depends_on.join(", ")}</small> : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
             <ul>
               {reading.impacts.map((impact) => (
                 <li key={`${impact.domain}-${impact.area}`} data-testid="matter-reading-impact">

@@ -128,6 +128,29 @@ export function projectReadingFacts(analysis, documents) {
   return analysis.facts.map(fact => ({ ...fact, citations: projectReadingCitations(fact.citations, documents) }));
 }
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Dated entries come first in date order, then undated ones in the service's order.
+// A date that is not a plain ISO-8601 calendar date is shown as undated, never reformatted or guessed.
+export function projectReadingCalendar(analysis, documents) {
+  const entries = (analysis.calendar ?? []).map(entry => {
+    const date = typeof entry.date === "string" && ISO_DATE.test(entry.date) ? entry.date : null;
+    return {
+      id: entry.id,
+      kind: entry.kind,
+      domain: entry.domain,
+      description: entry.description,
+      date,
+      operative: entry.operative,
+      basis: entry.basis ?? "",
+      depends_on: entry.depends_on ?? [],
+      citations: projectReadingCitations(entry.citations ?? [], documents),
+    };
+  });
+  const dated = entries.filter(entry => entry.date !== null).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return [...dated, ...entries.filter(entry => entry.date === null)];
+}
+
 export function readingFactLabel(fact, uncertain) {
   const kind = { fact: "Contractual fact", inference: "Calculated inference", assumption: "Assumption" }[fact.kind] ?? "Unclassified statement";
   const status = `${fact.operative ? "current" : "superseded"} in this ${uncertain ? "conditional " : ""}reading${uncertain ? "; operative status requires review" : ""}`;

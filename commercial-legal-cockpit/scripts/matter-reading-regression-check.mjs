@@ -235,3 +235,40 @@ console.log('PASS actual PDF decoder: two long pages, 130 unique numbered clause
 fixture(); changeDuringAnalysis=true;
 assert.equal((await read()).status,409,'A source quarantined while analysis runs must not publish a reading');
 changeDuringAnalysis=false;
+
+// The matter reading passes the reader's notice calendar through with mapped citations.
+fixture();
+texts[baseId] = `TERM AGREEMENT
+
+This Agreement is entered into as of January 15, 2024 (the "Effective Date"), by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.
+
+The initial term begins on the Effective Date and continues until January 14, 2027.
+
+4. Termination
+
+4.1 Non-Renewal. Either party may terminate this Agreement by written notice at least ninety (90) days before the expiration of the then-current term.
+
+4.2 Convenience. Either party may terminate this Agreement for convenience by written notice at least thirty (30) days before the termination date.
+`;
+documents[0].server_sha256 = hash(texts[baseId]);
+result = await read();
+assert.equal(result.status, 200);
+assert.ok(Array.isArray(result.body.calendar), 'The matter reading must include the notice calendar');
+const calendarDates = result.body.calendar.map(entry => entry.date);
+assert.deepEqual(calendarDates.filter(Boolean), ['2024-01-15', '2026-10-16', '2027-01-14'], 'Dated entries are the stated dates and the counted term-end notice, in date order');
+for (const date of calendarDates.filter(Boolean)) assert.match(date, /^\d{4}-\d{2}-\d{2}$/);
+assert.equal(calendarDates.indexOf(null) > calendarDates.lastIndexOf('2027-01-14'), true, 'Undated entries follow dated ones');
+const termEndNotice = result.body.calendar.find(entry => entry.date === '2026-10-16');
+assert.equal(termEndNotice.kind, 'inference');
+assert.equal(termEndNotice.domain, 'termination');
+assert.ok(termEndNotice.basis.includes('90 calendar days'));
+assert.ok(termEndNotice.citations.some(citation => citation.quote.includes('4.1 Non-Renewal')));
+const convenience = result.body.calendar.find(entry => entry.citations.some(citation => citation.quote.includes('4.2 Convenience')));
+assert.equal(convenience.date, null);
+assert.match(convenience.description, /no calendar date can be determined/);
+for (const entry of result.body.calendar) for (const citation of entry.citations) {
+  assert.equal(citation.sourceDocumentId, baseId);
+  assert.equal(citation.originalFilename.length, 255);
+  assert.ok(texts[baseId].includes(citation.quote), 'Calendar citations quote the stored source text');
+}
+console.log('CALENDAR ' + JSON.stringify(result.body.calendar.map(entry => ({ date: entry.date, domain: entry.domain, kind: entry.kind }))));

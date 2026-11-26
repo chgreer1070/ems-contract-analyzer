@@ -80,10 +80,13 @@ export type ContractTwinAnalysis = {
   calendar: Array<{
     id: string;
     kind: StatementKind;
+    domain: string;
     description: string;
     date: string | null;
     operative: boolean;
     citations: ContractTwinCitation[];
+    basis: string;
+    depends_on: string[];
   }>;
   exposure: {
     domains: Array<{
