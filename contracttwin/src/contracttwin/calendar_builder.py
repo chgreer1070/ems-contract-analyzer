@@ -7,6 +7,7 @@ says the date cannot be determined.
 
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 
 from contracttwin.models import CalendarEntry, Fact
@@ -47,6 +48,9 @@ def build_calendar(
 
     if eo_notice:
         entries.extend(_business_day_notice(eo_notice, business_day, derived, documents, warnings))
+
+    for notice, days, kind in _period_notices(facts, [price_notice, eo_notice]):
+        entries.extend(_period_notice(notice, days, kind, term_end, derived, documents, warnings))
 
     extra_facts, rejected = review_candidates(derived, documents)
     for item in rejected:
@@ -231,6 +235,142 @@ def _business_day_notice(
     return entries
 
 
+# Day-count notice periods that are not tied to an anniversary or a business-day anchor.
+# The more specific reading of a sentence wins: a termination or end-of-life sentence
+# also yields a general ``notice_days`` fact, and only one calendar entry is kept for it.
+_PERIOD_KEYS: tuple[tuple[str, str], ...] = (
+    ("termination_notice_days", "termination"),
+    ("eol_notice_days", "end_of_life"),
+    ("notice_days", "general"),
+)
+
+_PERIOD_LABELS = {
+    "termination": "Termination notice",
+    "end_of_life": "End-of-life notice",
+    "general": "Notice",
+}
+
+_UNDATED_REASONS = {
+    "termination": (
+        "It is counted back from a termination date the terminating party chooses, "
+        "so no calendar date can be determined from the text."
+    ),
+    "end_of_life": (
+        "It is counted back from an end-of-life or last-time-buy date the text does not state, "
+        "so no calendar date can be determined."
+    ),
+    "general": "The text does not state a dated event to count it from, so no calendar date can be determined.",
+}
+
+# A notice period is dated only when the sentence itself counts it back from the end of the term,
+# for example "at least ninety (90) days before the expiration of the initial term".
+_BEFORE_TERM_END = re.compile(
+    r"\b(?:before|prior\s+to)\s+(?:the\s+)?(?:scheduled\s+)?(?:expiration|expiry|end)\s+of\s+"
+    r"(?:the\s+|this\s+)?(?:initial\s+|then[-\s]current\s+|current\s+)?(?:term|agreement)\b",
+    re.IGNORECASE,
+)
+_RENEWS = re.compile(r"\brenew|then[-\s]current", re.IGNORECASE)
+
+
+def _period_notices(facts: list[Fact], handled: list[Fact | None]) -> list[tuple[Fact, int, str]]:
+    seen: set[tuple[str, str]] = {
+        (citation.document_id, citation.quote)
+        for fact in handled
+        if fact is not None
+        for citation in fact.citations
+    }
+    seen_periods: set[tuple[str, str, int]] = set()
+    found: list[tuple[Fact, int, str]] = []
+    for key, kind in _PERIOD_KEYS:
+        for fact in facts:
+            if not fact.operative or fact.attributes.get("conflicting") is True:
+                continue
+            value = fact.attributes.get(key)
+            if not isinstance(value, int) or isinstance(value, bool) or not fact.citations:
+                continue
+            sources = {(citation.document_id, citation.quote) for citation in fact.citations}
+            periods = {(document_id, quote, value) for document_id, quote in sources}
+            if sources & seen or periods & seen_periods:
+                continue
+            seen_periods |= periods
+            found.append((fact, value, kind))
+    return found
+
+
+def _period_notice(
+    notice: Fact,
+    days: int,
+    kind: str,
+    term_end: Fact | None,
+    derived: list[Candidate],
+    documents: dict[str, tuple[str, str]],
+    warnings: list[str],
+) -> list[CalendarEntry]:
+    label = _PERIOD_LABELS[kind]
+    quote = " ".join(citation.quote for citation in notice.citations)
+    tied_to_term_end = _BEFORE_TERM_END.search(quote) is not None
+    if not tied_to_term_end:
+        return [
+            _undated(
+                notice,
+                f"{label} period is {days} days. {_UNDATED_REASONS[kind]}",
+                basis="The cited clause states the notice period but no date to count it from.",
+                suffix="notice-period",
+            )
+        ]
+    if term_end is None:
+        return [
+            _undated(
+                notice,
+                f"{label} is due {days} days before the end of the term, but the text does not state "
+                "when the term ends, so the notice date cannot be determined.",
+                basis="The cited clause counts the notice back from the end of the term. The term end is not stated.",
+                suffix="notice-period",
+            )
+        ]
+    end = parse_iso_date(str(term_end.attributes["date"]))
+    due = end - timedelta(days=days)
+    statement = (
+        f"{label} for the term ending {end.isoformat()} is due {due.isoformat()}, "
+        f"which is {days} days before that date."
+    )
+    inference = _inference_candidate(
+        statement=statement,
+        notice=notice,
+        extra=[term_end],
+        attributes={"date": due.isoformat(), "date_role": f"{kind}_notice"},
+        depends=[notice.id, term_end.id],
+    )
+    accepted, rejected = review_candidates([inference], documents)
+    if rejected or not accepted:
+        warnings.append(rejected[0].reason if rejected else f"The {label.lower()} date could not be cited.")
+        return [
+            _undated(
+                notice,
+                f"{label} is due {days} days before the end of the term, but the counted date could not be cited, "
+                "so the notice date cannot be determined.",
+                suffix="notice-period",
+            )
+        ]
+    derived.append(inference)
+    basis = f"Counted {days} calendar days back from the stated term end, as the cited clause requires."
+    if _RENEWS.search(quote):
+        basis += " Only the stated term end is dated. A renewal term ends on a date the text does not state."
+    return [
+        CalendarEntry(
+            id=stable_id("calendar", due.isoformat(), f"{kind}-notice"),
+            kind="inference",
+            domain=notice.domain,
+            description=statement,
+            date=due.isoformat(),
+            operative=True,
+            citations=_quotes(notice, term_end),
+            basis=basis,
+            depends_on=[notice.id, term_end.id],
+        )
+    ]
+
+
 def _anniversary(effective: date, year: int) -> tuple[date, bool]:
     try:
         return effective.replace(year=year), False
@@ -291,16 +431,21 @@ def _from_fact(fact: Fact, iso: str, basis: str) -> CalendarEntry:
     )
 
 
-def _undated(fact: Fact, description: str) -> CalendarEntry:
+def _undated(
+    fact: Fact,
+    description: str,
+    basis: str = "The cited text does not supply every date needed to count this deadline.",
+    suffix: str = "undated",
+) -> CalendarEntry:
     return CalendarEntry(
-        id=stable_id("calendar", fact.id, "undated"),
+        id=stable_id("calendar", fact.id, suffix),
         kind="fact",
         domain=fact.domain,
         description=description,
         date=None,
         operative=fact.operative,
         citations=list(fact.citations),
-        basis="The cited text does not supply every date needed to count this deadline.",
+        basis=basis,
         depends_on=[fact.id],
     )
 
