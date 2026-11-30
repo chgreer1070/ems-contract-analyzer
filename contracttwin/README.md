@@ -98,6 +98,33 @@ On the Harborline sample, a correct reading shows:
 
 Facts, inferences, and assumptions are separate items. They are not mixed into one unlabeled paragraph.
 
+## Unit prices
+
+A unit price is read from one line, and the citation quotes that whole line. The amount needs a written currency: `USD`, `US$`, or `$`. A bare number is never a price. `USD` and `US$` are recorded as `currency: "USD"`. A bare `$` is recorded as `currency: "$"` because the text does not say which dollar. `currency_as_written` keeps the exact symbol.
+
+These phrasings are read:
+
+| Example | What is recorded |
+| --- | --- |
+| `The unit price for product NW-100 is USD 12.40 per unit.` | The original sentence, read exactly as before: `sku`, `unit_price`, `currency`, `per_unit`. |
+| `The Unit Price for each Product shall be USD 10.50.` | `unit_price` 10.50, `price_scope: "all_products"`, no `sku`. |
+| `Customer shall buy assembly PCBA-200 at a price of $3.25 per unit.` | `sku` PCBA-200, `per_unit: true`, currency `$`. |
+| `Customer shall pay US$4.25 each for the Products.` | `per_unit: true`, currency USD. |
+| `"Unit Price" means $1.0125 per unit for Product NW-300.` | `sku` NW-300. Up to four decimal places are kept. |
+| `The Products are priced at USD 2,450.00 each.` | `unit_price` 2450.00. |
+| `... ten dollars and fifty cents ($10.50) per unit.` | Read only when the words agree with the digits. Otherwise the price is dropped with a warning. |
+
+The words must say it is a price ("unit price", "price", "priced at", "pricing"), or the amount must be followed by "per unit", "each", "per piece", "per Product", or "/unit". A `sku` is recorded only when the text names one after "product", "Product", "SKU", "part number", "P/N", "assembly", or "item", and the name contains a digit. Otherwise `sku` is left out, and `price_scope` is `all_products` ("each Product", "the Products") or `unspecified`. `per_unit` is true only when the text states a per-unit basis, so "USD 40.00 per thousand" is a price but not a per-unit price.
+
+These are not read as unit prices:
+
+- Amounts next to cap, liability, "not to exceed", "up to", minimum, maximum, fee, NRE, tooling, setup, damages, penalty, exposure, deposit, credit, rebate, refund, interest, late, total, aggregate, value, budget, insurance, or indemnity.
+- Amounts described as former, previous, no longer in force, or superseded.
+- A line with more than one price that reads like tiered or volume pricing. It gets a warning.
+- A price table: a line that sets out an amount in columns (`|`, a tab, or wide spacing). It gets one warning per section. Pricing exhibits and schedules are a later step.
+
+A price in a section that a later amendment replaced is kept and marked not operative, like any other term.
+
 ## Amendment order
 
 Each amendment is applied by the effective date written in that amendment. The line that counts names "Amendment Effective Date" and the date that label names. That is the date written immediately before the label, as in (the "Amendment Effective Date"), when "as of" or "entered into" introduces it. A date for the original agreement on the same line does not place the amendment. If more than one date on that line could be the label, the reading stops. The first such date places the amendment. A later repeat of that label, including one inside replacement text, does not move it. The order of the files does not set the order, and neither does a date typed in beside the file. If an amendment does not state an effective date, the reading stops and says which amendment and why. If two amendments state the same effective date, the reading stops and says the order is ambiguous. It does not guess by file order. If the typed date and the written date disagree, the reading says so and still uses the written date. A sentence that says a section "is deleted and replaced in its entirety," or that a definition "is deleted and replaced," replaces that section. A later amendment wins over an earlier one on the same section. Sections the amendment does not mention stay as they were. Old text is kept and marked not operative. A survival sentence such as "Sections 3, 4, 5, and 7 survive" marks those operative sections.
