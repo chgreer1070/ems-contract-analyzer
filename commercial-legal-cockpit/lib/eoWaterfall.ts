@@ -1,0 +1,177 @@
+// Derives an E&O inventory waterfall from a matter's existing persisted records.
+// No figure is estimated here: an amount is either read or computed from a
+// persisted economics run, or it is reported as not determinable from sources.
+
+export const NOT_DETERMINABLE = "Not determinable from sources";
+
+export type EoStepId = "total" | "customer-liable" | "disputed" | "flex-risk";
+export type EoStepKind = "total" | "reduction" | "residual";
+
+export type EoClauseRef = {
+  source: "term" | "finding";
+  clauseFamily: string;
+  label: string;
+  reviewStatus: string;
+};
+
+export type EoStep = {
+  id: EoStepId;
+  label: string;
+  kind: EoStepKind;
+  /** US dollars, or null when the figure cannot be determined from persisted sources. */
+  amount: number | null;
+  clauseRef: EoClauseRef | null;
+  explanation: string;
+};
+
+export type EoBasis = {
+  economicsRunId: string;
+  reviewStatus: string;
+  formulaVersion: string | null;
+  agreementVersion: string | null;
+  authoritative: boolean;
+  createdAt: string | null;
+};
+
+export type EoWaterfall = {
+  source: "matter" | "illustrative";
+  basis: EoBasis | null;
+  steps: EoStep[];
+  warnings: string[];
+};
+
+export type EoEconomicsRunRecord = {
+  id: string;
+  inputs: unknown;
+  outputs: unknown;
+  formula_version?: string | null;
+  review_status?: string | null;
+  is_authoritative?: boolean | null;
+  version_number?: number | null;
+  version_label?: string | null;
+  version_status?: string | null;
+  created_at?: string | null;
+};
+
+export type EoTermRecord = {
+  clause_family?: string | null;
+  section_label?: string | null;
+  filename?: string | null;
+  page_number?: number | null;
+  review_status?: string | null;
+};
+
+export type EoFindingRecord = {
+  clause_family?: string | null;
+  source_locator?: string | null;
+  issue?: string | null;
+  review_status?: string | null;
+};
+
+/** Clause families searched for each step, in priority order. Families come from lib/termEngine.ts. */
+export const EO_CLAUSE_FAMILIES: Record<EoStepId, string[]> = {
+  total: ["excess_obsolete_inventory", "long_lead_ncnr"],
+  "customer-liable": ["excess_obsolete_inventory", "termination"],
+  disputed: [],
+  "flex-risk": ["termination", "excess_obsolete_inventory"]
+};
+
+const EXCLUDED_STATUSES = new Set(["REJECTED", "SUPERSEDED"]);
+const STATUS_RANK: Record<string, number> = { VALIDATED: 2, UNREVIEWED: 1 };
+
+function record(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (typeof value === "string") {
+    try { const parsed = JSON.parse(value); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed; } catch { /* not JSON */ }
+  }
+  return {};
+}
+
+function finiteNumber(value: unknown): number | null {
+  const n = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return typeof n === "number" && Number.isFinite(n) ? n : null;
+}
+
+/** Selects the economics run that best represents the matter: authoritative, then validated, then newest unreviewed. */
+export function selectEconomicsRun(runs: EoEconomicsRunRecord[]): EoEconomicsRunRecord | null {
+  const eligible = runs.filter(run => !EXCLUDED_STATUSES.has(String(run.review_status || "UNREVIEWED")));
+  const newest = (a: EoEconomicsRunRecord, b: EoEconomicsRunRecord) => String(b.created_at || "").localeCompare(String(a.created_at || ""));
+  const authoritative = eligible.filter(run => run.is_authoritative === true).sort(newest);
+  if (authoritative.length) return authoritative[0];
+  const validated = eligible.filter(run => run.review_status === "VALIDATED").sort(newest);
+  if (validated.length) return validated[0];
+  return eligible.sort(newest)[0] || null;
+}
+
+export function findClauseRef(families: string[], terms: EoTermRecord[], findings: EoFindingRecord[]): EoClauseRef | null {
+  for (const family of families) {
+    const termMatches = terms
+      .filter(t => t.clause_family === family && !EXCLUDED_STATUSES.has(String(t.review_status || "")))
+      .sort((a, b) => (STATUS_RANK[String(b.review_status)] || 0) - (STATUS_RANK[String(a.review_status)] || 0));
+    const term = termMatches[0];
+    if (term) {
+      const parts = [term.section_label || "Unlabeled section", term.filename, term.page_number ? `p. ${term.page_number}` : null].filter(Boolean);
+      return { source: "term", clauseFamily: family, label: parts.join(" · "), reviewStatus: String(term.review_status || "UNREVIEWED") };
+    }
+    const findingMatches = findings
+      .filter(f => f.clause_family === family && !EXCLUDED_STATUSES.has(String(f.review_status || "")))
+      .sort((a, b) => (STATUS_RANK[String(b.review_status)] || 0) - (STATUS_RANK[String(a.review_status)] || 0));
+    const finding = findingMatches[0];
+    if (finding) {
+      return { source: "finding", clauseFamily: family, label: finding.source_locator || finding.issue || "Unlocated finding", reviewStatus: String(finding.review_status || "UNREVIEWED") };
+    }
+  }
+  return null;
+}
+
+export function deriveEoWaterfall(sources: { economicsRuns: EoEconomicsRunRecord[]; terms?: EoTermRecord[]; findings?: EoFindingRecord[] }): EoWaterfall {
+  const terms = sources.terms || [];
+  const findings = sources.findings || [];
+  const run = selectEconomicsRun(sources.economicsRuns || []);
+  const warnings: string[] = [];
+
+  let total: number | null = null;
+  let customerLiable: number | null = null;
+  let unrecovered: number | null = null;
+
+  if (run) {
+    const inputs = record(run.inputs);
+    const outputs = record(run.outputs);
+    total = finiteNumber(outputs.strandedInventoryExposure);
+    unrecovered = finiteNumber(outputs.terminationExposure);
+    const coveragePct = finiteNumber(inputs.terminationCoveragePct);
+    if (total !== null && unrecovered !== null) customerLiable = Math.max(0, total - unrecovered);
+    else if (total !== null && coveragePct !== null) customerLiable = total * Math.min(100, Math.max(0, coveragePct)) / 100;
+    if (total !== null && customerLiable !== null && unrecovered === null) unrecovered = Math.max(0, total - customerLiable);
+    if (run.review_status !== "VALIDATED") warnings.push("The economics run behind these figures has not been validated by an authorized reviewer.");
+  } else {
+    warnings.push("No persisted economics run exists for this matter, so no E&O amount can be determined.");
+  }
+
+  // There is no persisted field that records a disputed E&O amount. The step is shown, but never filled with an estimate.
+  const disputed: number | null = null;
+  const flexRisk = unrecovered;
+  if (run && flexRisk !== null) warnings.push("No persisted record quantifies disputed E&O. Flex risk is shown before any disputed amount is resolved.");
+
+  const steps: EoStep[] = [
+    { id: "total", label: "Total E&O", kind: "total", amount: total, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES.total, terms, findings),
+      explanation: total === null ? "Requires a persisted economics run with inventory, NCNR and forecast-reduction inputs." : "Stranded inventory exposure from the economics run: inventory on hand plus NCNR commitments, multiplied by the forecast-reduction scenario." },
+    { id: "customer-liable", label: "Customer liable", kind: "reduction", amount: customerLiable, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES["customer-liable"], terms, findings),
+      explanation: customerLiable === null ? "Requires a persisted termination recovery coverage input." : "Portion of total E&O recoverable from the customer at the termination recovery coverage recorded in the economics run." },
+    { id: "disputed", label: "Disputed", kind: "reduction", amount: disputed, clauseRef: null,
+      explanation: "No persisted source record quantifies a disputed E&O amount for this matter." },
+    { id: "flex-risk", label: "Flex risk", kind: "residual", amount: flexRisk, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES["flex-risk"], terms, findings),
+      explanation: flexRisk === null ? "Cannot be computed until total E&O and the customer-liable portion are determinable." : "Unrecovered E&O exposure from the economics run. It includes any amount that may later be disputed." }
+  ];
+
+  const basis: EoBasis | null = run ? {
+    economicsRunId: run.id,
+    reviewStatus: String(run.review_status || "UNREVIEWED"),
+    formulaVersion: run.formula_version || null,
+    agreementVersion: run.version_number ? `v${run.version_number}${run.version_label ? ` · ${run.version_label}` : ""}${run.version_status ? ` · ${run.version_status}` : ""}` : null,
+    authoritative: run.is_authoritative === true,
+    createdAt: run.created_at || null
+  } : null;
+
+  return { source: "matter", basis, steps, warnings };
+}
