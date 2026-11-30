@@ -2,6 +2,7 @@
 
 import { upload } from "@vercel/blob/client";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import EoWaterfallPanel from "@/components/EoWaterfallPanel";
 
 type View = "overview" | "matters" | "intake" | "documents" | "risk" | "economics" | "approvals" | "governance";
 type Risk = "Low" | "Medium" | "High" | "Critical";
@@ -186,6 +187,7 @@ export default function CockpitV2(){
     {view==="documents"&&<Documents matters={matters} selectedMatter={selectedMatter} onMatterChange={setSelectedMatter} documents={documents} reload={loadDocuments}/>}
     {view==="risk"&&<RiskAnalyzer findings={findings} demo={demo}/>}
     {view==="economics"&&<Economics matters={matters} selectedMatter={selectedMatter} onMatterChange={setSelectedMatter}/>}
+    {view==="economics"&&demo&&<EoWaterfallPanel/>}
     {view==="approvals"&&<Approvals decisions={decisions} demo={demo}/>}
     {view==="governance"&&<Governance readiness={readiness} matters={matters} selectedMatter={selectedMatter} onMatterChange={setSelectedMatter}/>}
    </div>
