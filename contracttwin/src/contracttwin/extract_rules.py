@@ -58,6 +58,7 @@ def extract_rules(ledger: Ledger, amendments: list[tuple[str, str, str]]) -> tup
     for versions in ledger.versions.values():
         for version in versions:
             candidates.extend(_section_facts(version, warnings))
+    candidates.extend(substitution_facts(ledger))
     for document_id, name, text in amendments:
         # Lines before the first numbered heading are the preamble. A heading keeps its own number.
         section = "Preamble"
@@ -131,7 +132,9 @@ def _preamble_facts(version: SectionVersion, agreement: bool) -> list[Candidate]
 
 def _section_facts(version: SectionVersion, warnings: list[str]) -> list[Candidate]:
     found: list[Candidate] = []
-    for raw_line in _lines(version.text):
+    for index, raw_line in enumerate(version.text.split("\n")):
+        if not raw_line.strip():
+            continue
         locator, line = _citation_locator(version.number, raw_line)
         start = len(found)
         found.extend(_definitions(line, version))
@@ -237,6 +240,71 @@ def _section_facts(version: SectionVersion, warnings: list[str]) -> list[Candida
         if locator is not None:
             for candidate in found[start:]:
                 candidate.citation_section = locator
+        if version.line_sources is not None:
+            _cite_line_sources(found[start:], version.line_sources[index], line)
+    return found
+
+
+def _source_citation(source: tuple[str, str, str, str]) -> tuple[str, str, str, str]:
+    """(document_id, document_name, cited section, quote) for one stored source line."""
+
+    document_id, document_name, section, raw_line = source
+    locator, quote = _citation_locator(section, raw_line)
+    return document_id, document_name, locator or section, quote
+
+
+def _cite_line_sources(candidates: list[Candidate], sources: list[tuple[str, str, str, str]], line: str) -> None:
+    """A line made by a word substitution is in no single document.
+
+    Cite what it rests on instead: the amendment's instruction, then the line it changed.
+    An unchanged line is cited where its words are written.
+    """
+
+    cited = [_source_citation(source) for source in sources]
+    first, rest = cited[0], cited[1:]
+    changed = first[3] != line
+    for candidate in candidates:
+        candidate.document_id, candidate.document_name, candidate.citation_section, candidate.quote = first
+        candidate.extra_quotes = [*rest, *candidate.extra_quotes]
+        if changed:
+            candidate.attributes["changed_by_substitution"] = True
+
+
+def substitution_facts(ledger: Ledger) -> list[Candidate]:
+    """One fact per applied word substitution, citing the instruction and the words it changed."""
+
+    found: list[Candidate] = []
+    for item in ledger.substitutions:
+        document_id, document_name, section, quote = _source_citation(item.instruction)
+        places = "each place it appears" if item.count > 1 else "one place"
+        extra: list[tuple[str, str, str, str | None]] = []
+        for source in item.originals:
+            citation = _source_citation(source)
+            if citation not in extra and citation[3] != quote:
+                extra.append(citation)
+        found.append(
+            Candidate(
+                kind="fact",
+                domain="precedence",
+                statement=(
+                    f'{document_name} replaces "{item.old}" with "{item.new}" in Section {item.number} '
+                    f"({places}). The changed section is read as amended."
+                ),
+                operative=True,
+                section=item.number,
+                document_id=document_id,
+                document_name=document_name,
+                quote=quote,
+                citation_section=section,
+                extra_quotes=extra,
+                attributes={
+                    "substitution_section": item.number,
+                    "substituted_from": item.old,
+                    "substituted_to": item.new,
+                    "substitution_count": item.count,
+                },
+            )
+        )
     return found
 
 

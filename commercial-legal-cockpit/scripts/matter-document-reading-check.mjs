@@ -114,6 +114,8 @@ assert.match(panel, /does not save this as a decision/);
 assert.match(panel, /Kept as evidence, not read as the agreement/);
 assert.match(panel, /effective date written in each amendment/);
 assert.match(panel, /order is ambiguous/);
+assert.match(panel, /changes\s+word for word/);
+assert.match(panel, /cites both the amendment and the original/);
 assert.doesNotMatch(route, /amendmentOrderConfirmed/);
 assert.doesNotMatch(panel, /amendmentOrderConfirmed|Move earlier|explicitly confirmed|I have reviewed and confirm/);
 assert.doesNotMatch(panel, /contracttwinCoreClient|LEGAL_RELIANCE_ENABLED|\/api\/decisions/);

@@ -3,6 +3,14 @@
 A later amendment replaces the same section number. Text that is not mentioned
 stays in force from the base agreement. Replaced text is kept and marked as
 no longer operative, so the earlier wording is still visible.
+
+An amendment can also change words inside a section ("Section 1.1 is amended by
+substituting "thirty (30)" for "sixty (60)""). That change is applied only when
+the instruction names the section and both the old and the new words, and the
+old words appear exactly once in the section as it stands (or the instruction
+says to change every place they appear). The changed section is not a slice of
+any one document, so each changed line keeps the sources it rests on: the
+amendment's instruction and the line it changed.
 """
 
 from __future__ import annotations
@@ -11,20 +19,78 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 
-from contracttwin.segment import TEXT_BOX_LABEL, segment
+from contracttwin.segment import TEXT_BOX_LABEL, match_heading, segment
 from contracttwin.textutil import AmbiguousAmendmentDate, UnreadableAmendmentDate, stated_amendment_effective_date
 
+# Whole-section replacements. The instruction must end with a colon and a line break,
+# so the new section text is the block that follows it.
+_REPLACE_PHRASES = (
+    r"(?:is\s+|are\s+)?(?:hereby\s+)?(?:"
+    r"deleted and replaced in its entirety with"
+    r"|deleted in its entirety and replaced with"
+    r"|deleted and replaced with"
+    r"|replaced in its entirety with"
+    r"|amended and restated in its entirety(?: to read)? as follows"
+    r"|amended and restated in its entirety to read"
+    r")(?: the following)?:\s*\n+"
+)
 SECTION_REPLACEMENT_RE = re.compile(
-    r"Section\s+(?P<num>\d+(?:\.\d+)*)\b[^\n]{0,120}?deleted and replaced in its entirety with the following:\s*\n+",
+    r"Section\s+(?P<num>\d+(?:\.\d+)*)\b[^\n]{0,120}?" + _REPLACE_PHRASES,
     re.IGNORECASE,
 )
 DEFINITION_REPLACEMENT_RE = re.compile(
-    r"The definition of \"(?P<term>[^\"]+)\" in Section\s+(?P<num>\d+(?:\.\d+)*)\b[^\n]{0,120}?deleted and replaced with the following:\s*\n+",
+    r"The definition of \"(?P<term>[^\"]+)\" in Section\s+(?P<num>\d+(?:\.\d+)*)\b[^\n]{0,120}?" + _REPLACE_PHRASES,
     re.IGNORECASE,
 )
+
+# Word substitutions inside one section. The instruction sits on one line.
+_QUOTED = r"(?:\"(?P<{name}>[^\"\n]+)\"|\u201c(?P<{name}c>[^\u201d\n]+)\u201d)"
+_SCOPE = r"(?P<every>\s*,?\s+(?:in each place (?:it|they|that phrase) appears?|each place (?:it|they) appears?|wherever (?:it|they) appears?|each time (?:it|they) appears?|in each instance))?"
+_PLACE = r"(?:\s+(?:in its place|in their place|therefor))?"
+_TARGET = (
+    r"(?:The definition of (?:\"[^\"\n]+\"|\u201c[^\u201d\n]+\u201d) in )?"
+    r"Section\s+(?P<num>\d+(?:\.\d+)*)\b(?:\s+of\s+(?:the|this)\s+Agreement)?"
+    r"[^\n.]{0,60}?\bis\s+(?:hereby\s+)?amended\s+by\s+"
+)
+SUBSTITUTE_QUOTED_RE = re.compile(
+    _TARGET
+    + r"substituting\s+" + _QUOTED.format(name="new") + r"\s+for\s+" + _QUOTED.format(name="old")
+    + _SCOPE + r"\s*\.",
+    re.IGNORECASE,
+)
+REPLACE_QUOTED_RE = re.compile(
+    _TARGET
+    + r"(?:deleting|striking|replacing)\s+" + _QUOTED.format(name="old")
+    + r"\s+(?:and\s+(?:substituting|inserting|replacing it with)|with)\s+" + _QUOTED.format(name="new")
+    + _PLACE + _SCOPE + r"\s*\.",
+    re.IGNORECASE,
+)
+# "substituting thirty (30) days for sixty (60) days." The words are not quoted, so
+# the split is used only when " for " appears once and the sentence ends right after.
+SUBSTITUTE_PLAIN_RE = re.compile(
+    _TARGET + r"substituting\s+(?P<rest>[^\n\"\u201c\u201d]+?)" + _SCOPE + r"\s*\.[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Any sentence that tries to change a section, definition, or schedule in place.
+SUBSTITUTION_ATTEMPT_RE = re.compile(
+    r"(?:Section\s+\d+(?:\.\d+)*|The definition of)[^\n]{0,160}?\bis\s+(?:hereby\s+)?amended\s+by\b[^\n]*",
+    re.IGNORECASE,
+)
+SCHEDULE_CHANGE_RE = re.compile(
+    r"\b(?:Schedule|Exhibit|Annex|Appendix|Attachment)\s+[A-Z0-9][A-Za-z0-9.\-]*\b[^\n]{0,120}?"
+    r"\b(?:amended|deleted|replaced|restated|substitut\w*)\b[^\n]*",
+)
+
+# A whole-section replacement this reader could not parse (no colon and new block, for example).
+_SECTION_REPLACEMENT_MENTION = re.compile(
+    r"Section\s+\d+(?:\.\d+)*\b[^\n]{0,120}?\b(?:deleted (?:in its entirety )?and replaced|replaced in its entirety|amended and restated)",
+    re.IGNORECASE,
+)
+
 # A change this reader does not apply. "deleted and replaced" keeps its own warning.
 _UNREAD_CHANGE = re.compile(
-    r"Section\s+\d+(?:\.\d+)*\b[^\n]{0,120}?\bis\s+(?:hereby\s+)?amended\b|\bsubstitut(?:e|ed|es|ing)\b",
+    r"Section\s+\d+(?:\.\d+)*\b[^\n]{0,120}?\b(?:is|are)\s+(?:hereby\s+)?(?:amended|deleted|replaced|restated|struck)\b"
+    r"|\bsubstitut(?:e|ed|es|ing)\b",
     re.IGNORECASE,
 )
 # The next amendment instruction, not a lettered sentence inside the new section.
@@ -47,6 +113,28 @@ class SectionVersion:
     operative: bool
     superseded_by_document_id: str | None = None
     survives_termination: bool = False
+    # Set only on a section made by a word substitution. One entry per line of
+    # ``text`` (split on "\n"): the sources that line rests on, each
+    # (document_id, document_name, section_number, raw_line). The first source of
+    # a changed line is the amendment's instruction.
+    line_sources: list[list[tuple[str, str, str, str]]] | None = None
+    # The instruction that made this version: (document_id, document_name, section, line).
+    instruction: tuple[str, str, str, str] | None = None
+
+    @property
+    def conformed(self) -> bool:
+        return self.line_sources is not None
+
+
+@dataclass
+class AppliedSubstitution:
+    number: str
+    old: str
+    new: str
+    count: int
+    instruction: tuple[str, str, str, str]
+    # Sources of every line that was changed, before the change.
+    originals: list[tuple[str, str, str, str]]
 
 
 @dataclass
@@ -65,6 +153,7 @@ class Ledger:
     versions: dict[str, list[SectionVersion]] = field(default_factory=dict)
     preamble: SectionVersion | None = None
     warnings: list[str] = field(default_factory=list)
+    substitutions: list[AppliedSubstitution] = field(default_factory=list)
 
 
 def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> Ledger:
@@ -94,12 +183,16 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
     ordered = _in_stated_date_order(amendments)
     for amendment in ordered:
         operations = _operations(amendment.text)
-        if not operations and re.search(r"deleted and replaced", amendment.text, re.IGNORECASE):
+        substitutions = _substitutions(amendment.text)
+        schedule_changes = _schedule_changes(amendment.text, operations, substitutions)
+        unresolved: list[str] = []
+        applied = 0
+        if not operations and _SECTION_REPLACEMENT_MENTION.search(amendment.text):
             ledger.warnings.append(
                 f"{amendment.name} mentions a replacement, but that replacement could not be read. The earlier section was left unchanged."
             )
-        elif _has_unparsed_change(amendment.text):
-            if operations:
+        elif _has_unparsed_change(amendment.text, substitutions, schedule_changes):
+            if operations or substitutions:
                 ledger.warnings.append(
                     f"{amendment.name} was not applied in full. An instruction was not a replacement this reading understands, "
                     "so that part was left unchanged."
@@ -109,15 +202,35 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
                     f"{amendment.name} was not applied. Its instructions were not a replacement this reading understands, "
                     "so the earlier text was left unchanged."
                 )
-        for start, number, body in operations:
-            if not body:
-                ledger.warnings.append(
-                    f"{amendment.name} says it replaces section {number}, but the replacement text was empty."
-                )
+        steps: list[tuple[int, str, object]] = [(start, "replace", (number, body)) for start, number, body in operations]
+        steps.extend((item.start, "substitute", item) for item in substitutions)
+        steps.sort(key=lambda step: step[0])
+        for start, kind, payload in steps:
+            if kind == "replace":
+                number, body = payload  # type: ignore[misc]
+                if not body:
+                    ledger.warnings.append(
+                        f"{amendment.name} says it replaces section {number}, but the replacement text was empty."
+                    )
+                    continue
+                if body not in amendment.text:
+                    raise RuntimeError("Amendment replacement was not a verbatim slice of the amendment.")
+                _replace(ledger, number, body, amendment, start)
+                applied += 1
                 continue
-            if body not in amendment.text:
-                raise RuntimeError("Amendment replacement was not a verbatim slice of the amendment.")
-            _replace(ledger, number, body, amendment, start)
+            reason = _substitute(ledger, payload, amendment)  # type: ignore[arg-type]
+            if reason is None:
+                applied += 1
+            else:
+                unresolved.append(reason)
+        for line in schedule_changes:
+            unresolved.append(
+                f'"{line.strip()}" changes a schedule, exhibit, or annex. This reading applies changes to numbered sections only, '
+                "so that change was not applied and the earlier schedule text, if any, is unchanged."
+            )
+        for reason in unresolved:
+            lead = f"{amendment.name} was not applied in full." if applied else f"{amendment.name} was not applied."
+            ledger.warnings.append(f"{lead} {reason}")
     return ledger
 
 
@@ -175,10 +288,18 @@ def _covered_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _has_unparsed_change(text: str) -> bool:
-    """True when a section change sits outside a replacement this reader parsed."""
+def _has_unparsed_change(text: str, substitutions: list["_Substitution"], schedule_lines: list[str]) -> bool:
+    """True when a section change sits outside every instruction this reader recognized.
+
+    A recognized substitution that could not be applied gets its own warning, so it is not counted here.
+    """
 
     covered = _covered_spans(text)
+    covered.extend((item.line_start, item.line_end) for item in substitutions)
+    for line in schedule_lines:
+        start = text.find(line)
+        if start >= 0:
+            covered.append((start, start + len(line)))
     return any(
         not any(start <= match.start() and match.end() <= end for start, end in covered)
         for match in _UNREAD_CHANGE.finditer(text)
@@ -187,7 +308,11 @@ def _has_unparsed_change(text: str) -> bool:
 
 def _operations(text: str) -> list[tuple[int, str, str]]:
     found: list[tuple[int, str, str]] = []
+    # "The definition of "X" in Section 1.2 is deleted and replaced with" is one instruction, not two.
+    definition_ends = {match.end() for match in DEFINITION_REPLACEMENT_RE.finditer(text)}
     for match in SECTION_REPLACEMENT_RE.finditer(text):
+        if match.end() in definition_ends:
+            continue
         body = _body_after(text, match.end())
         found.append((match.start(), match.group("num"), body))
     for match in DEFINITION_REPLACEMENT_RE.finditer(text):
@@ -202,6 +327,219 @@ def _body_after(text: str, start: int) -> str:
     boundary = NEXT_CLAUSE_RE.search(remainder)
     end = start + boundary.start() if boundary else len(text)
     return text[start:end].strip("\n")
+
+
+@dataclass
+class _Substitution:
+    start: int
+    line_start: int
+    line_end: int
+    line: str
+    number: str
+    old: str | None
+    new: str | None
+    every: bool
+    problem: str | None = None
+
+
+def _substitutions(text: str) -> list[_Substitution]:
+    """Every in-place change instruction, read or not. A covered replacement body is skipped."""
+
+    covered = _covered_spans(text)
+    found: list[_Substitution] = []
+    seen_lines: set[int] = set()
+    for attempt in SUBSTITUTION_ATTEMPT_RE.finditer(text):
+        line_start = text.rfind("\n", 0, attempt.start()) + 1
+        line_end = text.find("\n", attempt.start())
+        line_end = len(text) if line_end < 0 else line_end
+        if line_start in seen_lines:
+            continue
+        if any(start <= attempt.start() and attempt.end() <= end for start, end in covered):
+            continue
+        seen_lines.add(line_start)
+        line = text[line_start:line_end]
+        found.append(_read_substitution(line, line_start, line_end))
+    return found
+
+
+def _read_substitution(line: str, line_start: int, line_end: int) -> _Substitution:
+    def quoted(match: re.Match[str], name: str) -> str:
+        return match.group(name) or match.group(f"{name}c")
+
+    for pattern in (SUBSTITUTE_QUOTED_RE, REPLACE_QUOTED_RE):
+        match = pattern.search(line)
+        if match is not None:
+            return _Substitution(
+                start=line_start + match.start(),
+                line_start=line_start,
+                line_end=line_end,
+                line=line,
+                number=match.group("num"),
+                old=quoted(match, "old"),
+                new=quoted(match, "new"),
+                every=bool(match.group("every")),
+            )
+    plain = SUBSTITUTE_PLAIN_RE.search(line)
+    if plain is not None:
+        rest = plain.group("rest")
+        parts = re.split(r"\s+for\s+", rest)
+        if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+            return _Substitution(
+                start=line_start + plain.start(),
+                line_start=line_start,
+                line_end=line_end,
+                line=line,
+                number=plain.group("num"),
+                old=parts[1].strip(),
+                new=parts[0].strip(),
+                every=bool(plain.group("every")),
+            )
+        return _Substitution(
+            start=line_start + plain.start(),
+            line_start=line_start,
+            line_end=line_end,
+            line=line,
+            number=plain.group("num"),
+            old=None,
+            new=None,
+            every=False,
+            problem=(
+                f'"{line.strip()}" changes Section {plain.group("num")}, but the old words and the new words '
+                "could not be told apart, so that change was not applied."
+            ),
+        )
+    number = re.search(r"Section\s+(\d+(?:\.\d+)*)", line)
+    target = f"Section {number.group(1)}" if number else "a section"
+    return _Substitution(
+        start=line_start,
+        line_start=line_start,
+        line_end=line_end,
+        line=line,
+        number=number.group(1) if number else "",
+        old=None,
+        new=None,
+        every=False,
+        problem=(
+            f'"{line.strip()}" changes {target}, but it does not name both the words to remove and the words to put in '
+            "their place in a form this reading understands, so that change was not applied."
+        ),
+    )
+
+
+def _schedule_changes(
+    text: str,
+    operations: list[tuple[int, str, str]],
+    substitutions: list[_Substitution],
+) -> list[str]:
+    covered = _covered_spans(text)
+    covered.extend((item.line_start, item.line_end) for item in substitutions)
+    lines: list[str] = []
+    for match in SCHEDULE_CHANGE_RE.finditer(text):
+        if any(start <= match.start() and match.end() <= end for start, end in covered):
+            continue
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        line_end = text.find("\n", match.start())
+        line = text[line_start : len(text) if line_end < 0 else line_end]
+        if line not in lines:
+            lines.append(line)
+    return lines
+
+
+def _amendment_section(text: str, position: int) -> str:
+    """The numbered heading the instruction sits under, or "Preamble"."""
+
+    section = "Preamble"
+    cursor = 0
+    for raw in text.split("\n"):
+        if cursor > position:
+            break
+        header = match_heading(raw)
+        if header is not None:
+            section = header.group("num")
+        cursor += len(raw) + 1
+    return section
+
+
+def _substitute(ledger: Ledger, item: _Substitution, amendment: PreparedDocument) -> str | None:
+    """Apply one word substitution. Return the reason when it cannot be applied."""
+
+    if item.problem is not None:
+        return item.problem
+    assert item.old is not None and item.new is not None
+    number = item.number
+    shown = f'"{item.line.strip()}"'
+    current = [version for version in ledger.versions.get(number, []) if version.operative]
+    if not current:
+        return (
+            f"{shown} changes Section {number}, but Section {number} is not in the agreement as amended so far, "
+            "so the words to replace cannot be found."
+        )
+    if len(current) > 1:
+        return f"{shown} changes Section {number}, but more than one version of that section is in force, so the target is unclear."
+    prior = current[0]
+    count = prior.text.count(item.old)
+    if count == 0:
+        return f'{shown} changes Section {number}, but "{item.old}" does not appear in the current text of Section {number}.'
+    if count > 1 and not item.every:
+        return (
+            f'{shown} changes Section {number}, but "{item.old}" appears {count} times in that section '
+            "and the instruction does not say which one."
+        )
+    if "\n" in item.old or "\n" in item.new:
+        return f"{shown} changes words across a line break, which this reading does not apply."
+    instruction = (
+        amendment.document_id,
+        amendment.name,
+        _amendment_section(amendment.text, item.line_start),
+        item.line,
+    )
+    old_lines = prior.text.split("\n")
+    new_lines: list[str] = []
+    sources: list[list[tuple[str, str, str, str]]] = []
+    originals: list[tuple[str, str, str, str]] = []
+    for index, line in enumerate(old_lines):
+        before = _line_sources(prior, index, line)
+        if item.old in line:
+            changed = line.replace(item.old, item.new)
+            new_lines.append(changed)
+            # The instruction first, then the sources of the line it changed.
+            sources.append([instruction, *[source for source in before if source != instruction]])
+            originals.extend(before)
+        else:
+            new_lines.append(line)
+            sources.append(before)
+    text = "\n".join(new_lines)
+    prior.operative = False
+    prior.superseded_by_document_id = amendment.document_id
+    ledger.versions[number].append(
+        SectionVersion(
+            number=number,
+            title=_title_from_body(number, text),
+            text=text,
+            document_id=amendment.document_id,
+            document_name=amendment.name,
+            operative=True,
+            line_sources=sources,
+            instruction=instruction,
+        )
+    )
+    ledger.substitutions.append(
+        AppliedSubstitution(
+            number=number,
+            old=item.old,
+            new=item.new,
+            count=count,
+            instruction=instruction,
+            originals=originals,
+        )
+    )
+    return None
+
+
+def _line_sources(version: SectionVersion, index: int, line: str) -> list[tuple[str, str, str, str]]:
+    if version.line_sources is not None:
+        return list(version.line_sources[index])
+    return [(version.document_id, version.document_name, version.number, line)]
 
 
 def _replace(
