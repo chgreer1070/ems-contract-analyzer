@@ -72,7 +72,7 @@ export type EoFindingRecord = {
 export const EO_CLAUSE_FAMILIES: Record<EoStepId, string[]> = {
   total: ["excess_obsolete_inventory", "long_lead_ncnr"],
   "customer-liable": ["excess_obsolete_inventory", "termination"],
-  disputed: [],
+  disputed: ["excess_obsolete_inventory", "forecasting_demand"],
   "flex-risk": ["termination", "excess_obsolete_inventory"]
 };
 
@@ -148,18 +148,34 @@ export function deriveEoWaterfall(sources: { economicsRuns: EoEconomicsRunRecord
     warnings.push("No persisted economics run exists for this matter, so no E&O amount can be determined.");
   }
 
-  // There is no persisted field that records a disputed E&O amount. The step is shown, but never filled with an estimate.
-  const disputed: number | null = null;
-  const flexRisk = unrecovered;
-  if (run && flexRisk !== null) warnings.push("No persisted record quantifies disputed E&O. Flex risk is shown before any disputed amount is resolved.");
+  // Disputed comes only from the optional counsel-recorded input on the run. It is never estimated.
+  // Math, when every figure is determinable:
+  //   Total E&O       = strandedInventoryExposure
+  //   Customer liable = Total E&O - terminationExposure
+  //   Disputed        = inputs.disputedEoAmount            (0 <= Disputed <= terminationExposure)
+  //   Flex risk       = terminationExposure - Disputed
+  //   so Total E&O    = Customer liable + Disputed + Flex risk
+  let disputed: number | null = null;
+  if (run) {
+    const raw = record(run.inputs).disputedEoAmount;
+    if (raw !== undefined && raw !== null && !(typeof raw === "string" && raw.trim() === "")) {
+      const value = finiteNumber(raw);
+      if (value === null || value < 0) warnings.push("The recorded disputed E&O amount is not a valid non-negative number and was not used.");
+      else if (unrecovered !== null && value > unrecovered + 0.005) warnings.push("The recorded disputed E&O amount exceeds the unrecovered exposure and was not used.");
+      else if (unrecovered === null) warnings.push("A disputed E&O amount is recorded, but the unrecovered exposure is not determinable, so it was not used.");
+      else disputed = value;
+    }
+  }
+  const flexRisk = unrecovered === null ? null : disputed === null ? unrecovered : Math.max(0, unrecovered - disputed);
+  if (run && flexRisk !== null && disputed === null) warnings.push("No disputed E&O amount is recorded on the economics run. Flex risk is shown before any disputed amount is resolved.");
 
   const steps: EoStep[] = [
     { id: "total", label: "Total E&O", kind: "total", amount: total, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES.total, terms, findings),
       explanation: total === null ? "Requires a persisted economics run with inventory, NCNR and forecast-reduction inputs." : "Stranded inventory exposure from the economics run: inventory on hand plus NCNR commitments, multiplied by the forecast-reduction scenario." },
     { id: "customer-liable", label: "Customer liable", kind: "reduction", amount: customerLiable, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES["customer-liable"], terms, findings),
       explanation: customerLiable === null ? "Requires a persisted termination recovery coverage input." : "Portion of total E&O recoverable from the customer at the termination recovery coverage recorded in the economics run." },
-    { id: "disputed", label: "Disputed", kind: "reduction", amount: disputed, clauseRef: null,
-      explanation: "No persisted source record quantifies a disputed E&O amount for this matter." },
+    { id: "disputed", label: "Disputed", kind: "reduction", amount: disputed, clauseRef: disputed === null ? null : findClauseRef(EO_CLAUSE_FAMILIES.disputed, terms, findings),
+      explanation: disputed === null ? "No disputed E&O amount is recorded on the selected economics run. Counsel may record one from a source document. It is never estimated." : "Disputed E&O amount recorded by counsel on the economics run and validated with the run's other inputs. Recovery depends on resolution of the dispute." },
     { id: "flex-risk", label: "Flex risk", kind: "residual", amount: flexRisk, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES["flex-risk"], terms, findings),
       explanation: flexRisk === null ? "Cannot be computed until total E&O and the customer-liable portion are determinable." : "Unrecovered E&O exposure from the economics run. It includes any amount that may later be disputed." }
   ];

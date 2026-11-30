@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { buildSync } from 'esbuild';
 
-const code = buildSync({ stdin: { contents: `export * from './lib/eoWaterfall'; export { calculateEconomics } from './lib/economics';`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node', alias: { '@': process.cwd() } }).outputFiles[0].text;
-const { deriveEoWaterfall, selectEconomicsRun, NOT_DETERMINABLE, calculateEconomics } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+const code = buildSync({ stdin: { contents: `export * from './lib/eoWaterfall'; export { calculateEconomics, validateDisputedEoAmount } from './lib/economics';`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node', alias: { '@': process.cwd() } }).outputFiles[0].text;
+const { deriveEoWaterfall, selectEconomicsRun, NOT_DETERMINABLE, calculateEconomics, validateDisputedEoAmount } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const inputs = { annualRevenue: 100000000, grossMarginPct: 8, paymentDays: 60, baselinePaymentDays: 45, carryingCostPct: 10, inventoryOnHand: 10000000, ncnrExposure: 2000000, forecastReductionPct: 50, warrantyRatePct: 0.5, terminationCoveragePct: 60, liabilityCap: 5000000, modeledClaim: 4000000 };
 const outputs = calculateEconomics(inputs);
@@ -73,3 +73,51 @@ assert.equal(byId(w, 'flex-risk').clauseRef.label, 'synthetic-msa.pdf, p. 11');
 w = deriveEoWaterfall({ economicsRuns: [run()], terms: [], findings: [] });
 assert.equal(byId(w, 'total').clauseRef, null);
 console.log('PASS clause reference selection');
+
+// 7. Disputed present: subtracted from Flex risk and the waterfall adds up.
+// Synthetic: total 6.0M, customer liable 3.6M, unrecovered 2.4M, disputed 0.9M, Flex risk 1.5M.
+w = deriveEoWaterfall({ economicsRuns: [run({ inputs: { ...inputs, disputedEoAmount: 900000 } })], terms, findings });
+near(byId(w, 'disputed').amount, 900000);
+near(byId(w, 'flex-risk').amount, outputs.terminationExposure - 900000);
+near(byId(w, 'customer-liable').amount + byId(w, 'disputed').amount + byId(w, 'flex-risk').amount, byId(w, 'total').amount);
+assert.equal(byId(w, 'disputed').clauseRef.label, 'Sec. 4.3 · synthetic-msa.pdf · p. 8');
+assert.ok(!w.warnings.some(x => /disputed/i.test(x)), 'no disputed warning when recorded');
+// Disputed equal to the full unrecovered amount leaves zero Flex risk.
+w = deriveEoWaterfall({ economicsRuns: [run({ inputs: { ...inputs, disputedEoAmount: outputs.terminationExposure } })] });
+near(byId(w, 'flex-risk').amount, 0);
+// Zero is a recorded value, not absence.
+w = deriveEoWaterfall({ economicsRuns: [run({ inputs: { ...inputs, disputedEoAmount: 0 } })] });
+assert.equal(byId(w, 'disputed').amount, 0);
+console.log('PASS recorded disputed amount reconciles: total = customer liable + disputed + Flex risk');
+
+// 8. Disputed absent or blank: not determinable, never filled in.
+for (const value of [undefined, null, '', '   ']) {
+  const runInputs = { ...inputs }; if (value !== undefined) runInputs.disputedEoAmount = value;
+  w = deriveEoWaterfall({ economicsRuns: [run({ inputs: runInputs })] });
+  assert.equal(byId(w, 'disputed').amount, null, `disputed must stay null for ${JSON.stringify(value)}`);
+  assert.equal(byId(w, 'disputed').clauseRef, null);
+  near(byId(w, 'flex-risk').amount, outputs.terminationExposure);
+}
+console.log('PASS absent or blank disputed amount stays not determinable');
+
+// 9. Invalid stored values are ignored with a warning, never coerced.
+for (const value of [-1, 'abc', 'NaN', {}, outputs.terminationExposure + 1]) {
+  w = deriveEoWaterfall({ economicsRuns: [run({ inputs: { ...inputs, disputedEoAmount: value } })] });
+  assert.equal(byId(w, 'disputed').amount, null, `invalid ${JSON.stringify(value)} must not be used`);
+  assert.ok(w.warnings.some(x => /was not used/.test(x)));
+  near(byId(w, 'flex-risk').amount, outputs.terminationExposure);
+}
+console.log('PASS invalid stored disputed values are rejected');
+
+// 10. API input validation used by POST /api/economics.
+const MAX = 1e18, unrec = 2400000;
+assert.deepEqual(validateDisputedEoAmount(undefined, unrec, MAX), { ok: true, value: null });
+assert.deepEqual(validateDisputedEoAmount(null, unrec, MAX), { ok: true, value: null });
+assert.deepEqual(validateDisputedEoAmount('  ', unrec, MAX), { ok: true, value: null });
+assert.deepEqual(validateDisputedEoAmount(0, unrec, MAX), { ok: true, value: 0 });
+assert.deepEqual(validateDisputedEoAmount(900000, unrec, MAX), { ok: true, value: 900000 });
+assert.deepEqual(validateDisputedEoAmount(unrec, unrec, MAX), { ok: true, value: unrec });
+for (const bad of ['900000', 'abc', Number.NaN, Infinity, -5, unrec + 1, 2e18, true, {}]) {
+  assert.equal(validateDisputedEoAmount(bad, unrec, MAX).ok, false, `must reject ${String(bad)}`);
+}
+console.log('PASS disputed input validation (blank accepted as absent; text, negative, non-finite and over-limit rejected)');
