@@ -11,9 +11,12 @@ const bundle = buildSync({ stdin: { contents: `import React from 'react'; import
 
 const inputs = { annualRevenue: 0, grossMarginPct: 0, paymentDays: 0, baselinePaymentDays: 0, carryingCostPct: 0, inventoryOnHand: 14000000, ncnrExposure: 6000000, forecastReductionPct: 60, warrantyRatePct: 0, terminationCoveragePct: 65, liabilityCap: 0, modeledClaim: 0 };
 const A = '00000000-0000-4000-8000-0000000000aa', B = '00000000-0000-4000-8000-0000000000bb';
-const runA = { id: A, inputs, outputs: calculateEconomics(inputs), review_status: 'VALIDATED', created_at: '2026-01-01T00:00:00Z' };
+const runA = { id: A, agreement_version_id: 'v1', inputs, outputs: calculateEconomics(inputs), review_status: 'VALIDATED', created_at: '2026-01-01T00:00:00Z' };
 const inputsB = { ...inputs, inventoryOnHand: 10000000, disputedEoAmount: 1000000 };
-const runB = { id: B, inputs: inputsB, outputs: calculateEconomics(inputsB), review_status: 'UNREVIEWED', created_at: '2026-02-01T00:00:00Z' };
+const runB = { id: B, agreement_version_id: 'v2', inputs: inputsB, outputs: calculateEconomics(inputsB), review_status: 'UNREVIEWED', created_at: '2026-02-01T00:00:00Z' };
+const doc = (documentId, sourceStatus = 'EXECUTED') => ({ documentId, sourceStatus, deletionStatus: 'ACTIVE' });
+const agreementVersions = [{ id: 'v1', documents: [doc('signed-v1')] },{ id: 'v2', documents: [doc('signed-v2'),doc('draft-v1','DRAFT')] }];
+const terms = ['draft-v1','signed-v1','signed-v2'].map(document_id => ({document_id,filename: document_id + '.pdf',section_label:'Sec. 4.3',clause_family:'excess_obsolete_inventory',review_status:'VALIDATED'}));
 let runs = [runA]; let fail = false; const requests = [];
 
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
@@ -25,7 +28,7 @@ try {
       requests.push(url.search);
       if (fail) return route.fulfill({ status: 500, json: { ok: false, error: 'Synthetic failure.' } });
       const runId = url.searchParams.get('run');
-      return route.fulfill({ json: { ok: true, waterfall: deriveEoWaterfall({ economicsRuns: runs }, { runId }) } });
+      return route.fulfill({ json: { ok: true, waterfall: deriveEoWaterfall({ economicsRuns: runs, terms, agreementVersions }, { runId }) } });
     }
     return route.fulfill({ contentType: 'text/html', body: '<html><body><div id="root"></div></body></html>' });
   });
@@ -55,6 +58,10 @@ try {
   assert.match(await status(), /not yet the matter's governing economics/);
   assert.match(await status(), /UNREVIEWED/);
   assert.equal(await page.getByText('Preview only.').count(), 0);
+  await page.getByRole('button', { name: /^Disputed:/ }).click();
+  await page.getByText(/signed-v2\.pdf/).waitFor();
+  assert.equal(await page.getByText(/draft-v1\.pdf/).count(), 0);
+  await page.getByRole('button', { name: 'Close detail' }).click();
   console.log('PASS save refreshes from the just-saved run, including disputedEoAmount, without a page reload');
 
   fail = true;
@@ -68,4 +75,12 @@ try {
   assert.equal(requests.length, before, 'demo mode must not fetch matter data');
   assert.equal(await page.getByText('Preview only.').count(), 0, 'demo mode stays on the labeled fixture');
   console.log('PASS demo mode stays on the illustrative fixture');
+
+  const workspaceData = deriveEoWaterfall({ economicsRuns: [runB], terms: terms.filter(t => t.document_id !== 'signed-v2'), agreementVersions });
+  await page.evaluate(data => window.setProps({ demo: false, waterfall: data }), workspaceData);
+  await page.getByText(/Contract clause evidence is unresolved/).waitFor();
+  await page.getByRole('button', { name: /^Disputed:/ }).click();
+  await page.getByText('No source clause located for the selected agreement version.').waitFor();
+  assert.equal(await page.getByText(/draft-v1\.pdf/).count(), 0);
+  console.log('PASS prederived workspace view shows unresolved source and no draft locator');
 } finally { await browser.close(); }
