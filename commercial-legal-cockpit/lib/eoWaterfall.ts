@@ -36,6 +36,8 @@ export type EoBasis = {
 export type EoWaterfall = {
   source: "matter" | "illustrative";
   basis: EoBasis | null;
+  /** Run the default selection would use. Differs from basis only when a specific run was requested. */
+  defaultRunId?: string | null;
   steps: EoStep[];
   warnings: string[];
 };
@@ -124,10 +126,23 @@ export function findClauseRef(families: string[], terms: EoTermRecord[], finding
   return null;
 }
 
-export function deriveEoWaterfall(sources: { economicsRuns: EoEconomicsRunRecord[]; terms?: EoTermRecord[]; findings?: EoFindingRecord[] }): EoWaterfall {
+/** Thrown when a specifically requested economics run is not an eligible run of this matter. */
+export class EoRunNotFoundError extends Error {}
+
+export function deriveEoWaterfall(
+  sources: { economicsRuns: EoEconomicsRunRecord[]; terms?: EoTermRecord[]; findings?: EoFindingRecord[] },
+  options: { runId?: string | null } = {}
+): EoWaterfall {
   const terms = sources.terms || [];
   const findings = sources.findings || [];
-  const run = selectEconomicsRun(sources.economicsRuns || []);
+  const runs = sources.economicsRuns || [];
+  const defaultRun = selectEconomicsRun(runs);
+  let run = defaultRun;
+  if (options.runId) {
+    const requested = runs.find(r => r.id === options.runId && !EXCLUDED_STATUSES.has(String(r.review_status || "UNREVIEWED")));
+    if (!requested) throw new EoRunNotFoundError("Economics run not found for this matter.");
+    run = requested;
+  }
   const warnings: string[] = [];
 
   let total: number | null = null;
@@ -175,7 +190,7 @@ export function deriveEoWaterfall(sources: { economicsRuns: EoEconomicsRunRecord
     { id: "customer-liable", label: "Customer liable", kind: "reduction", amount: customerLiable, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES["customer-liable"], terms, findings),
       explanation: customerLiable === null ? "Requires a persisted termination recovery coverage input." : "Portion of total E&O recoverable from the customer at the termination recovery coverage recorded in the economics run." },
     { id: "disputed", label: "Disputed", kind: "reduction", amount: disputed, clauseRef: disputed === null ? null : findClauseRef(EO_CLAUSE_FAMILIES.disputed, terms, findings),
-      explanation: disputed === null ? "No disputed E&O amount is recorded on the selected economics run. Counsel may record one from a source document. It is never estimated." : "Disputed E&O amount recorded by counsel on the economics run and validated with the run's other inputs. Recovery depends on resolution of the dispute." },
+      explanation: disputed === null ? "No disputed E&O amount is recorded on the selected economics run. Counsel may record one from a source document. It is never estimated." : "Disputed E&O amount recorded by counsel on the economics run. It is subject to the same reviewer validation as the run's other inputs. Recovery depends on resolution of the dispute." },
     { id: "flex-risk", label: "Flex risk", kind: "residual", amount: flexRisk, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES["flex-risk"], terms, findings),
       explanation: flexRisk === null ? "Cannot be computed until total E&O and the customer-liable portion are determinable." : "Unrecovered E&O exposure from the economics run. It includes any amount that may later be disputed." }
   ];
@@ -189,5 +204,5 @@ export function deriveEoWaterfall(sources: { economicsRuns: EoEconomicsRunRecord
     createdAt: run.created_at || null
   } : null;
 
-  return { source: "matter", basis, steps, warnings };
+  return { source: "matter", basis, defaultRunId: defaultRun?.id ?? null, steps, warnings };
 }

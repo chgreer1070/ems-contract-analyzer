@@ -31,3 +31,4 @@
 .eo-empty .eo-axis,.eo-empty .eo-track,.eo-empty .eo-grid{height:64px}.eo-empty .eo-axis{visibility:hidden}
 .eo-panel>.eo-hint{margin-top:16px}
 .optional-grid{margin-top:16px}.optional-grid .optional-input{grid-column:1/-1}.optional-tag{font-style:normal;font-weight:600;color:var(--muted);margin-left:4px}.optional-input>small{display:block;margin-top:6px;font-size:11px;line-height:1.45;color:var(--muted);font-weight:500}
+.eo-sync{margin:10px 0 0;padding:9px 12px;border:1px solid #cfdcef;border-radius:8px;background:#f3f7fd}.eo-sync p{margin:0;font-size:12px;line-height:1.5;color:#29435c}.eo-sync p+p{margin-top:4px}.eo-sync .eo-sync-warn{color:#6b5423}

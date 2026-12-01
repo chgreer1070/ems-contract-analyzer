@@ -13,6 +13,12 @@ type Props = {
   /** Pre-derived waterfall, for callers that already hold the matter's records. */
   waterfall?: EoWaterfall | null;
   className?: string;
+  /** Incremented by the caller after a confirmed save; reloads the matter waterfall without a page reload. */
+  refreshKey?: number;
+  /** Economics run id the caller just saved, used to say whether the waterfall now reflects it. */
+  savedRunId?: string | null;
+  /** True after an unsaved preview recalculation; the matter waterfall is not changed by it. */
+  previewOnly?: boolean;
 };
 
 const money = (n: number) => `$${(n / 1_000_000).toFixed(1)}M`;
@@ -36,26 +42,31 @@ function buildBars(steps: EoStep[]): Bar[] {
   });
 }
 
-export default function EoWaterfallPanel({ demo, matterId, waterfall, className }: Props) {
-  const [loaded, setLoaded] = useState<{ id: string; data: EoWaterfall | null; error: string } | null>(null);
+export default function EoWaterfallPanel({ demo, matterId, waterfall, className, refreshKey = 0, savedRunId = null, previewOnly = false }: Props) {
+  const [loaded, setLoaded] = useState<{ id: string; key: number; data: EoWaterfall | null; error: string } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const buttonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useEffect(() => {
     if (demo || waterfall || !matterId) return;
     let active = true;
-    setLoaded(null);
+    // Same matter: keep the current chart visible while reloading. Different matter: clear it.
+    setLoaded(previous => previous && previous.id === matterId ? previous : null);
+    setRefreshing(true);
     void (async () => {
       try {
-        const r = await fetch(`/api/matters/${encodeURIComponent(matterId)}/eo-waterfall`, { cache: "no-store" });
+        const query = savedRunId ? `?run=${encodeURIComponent(savedRunId)}` : "";
+        const r = await fetch(`/api/matters/${encodeURIComponent(matterId)}/eo-waterfall${query}`, { cache: "no-store" });
         const j = await r.json().catch(() => ({}));
         if (!active) return;
-        if (!r.ok) setLoaded({ id: matterId, data: null, error: j.error || "The E&O waterfall could not be loaded." });
-        else setLoaded({ id: matterId, data: j.waterfall, error: "" });
-      } catch { if (active) setLoaded({ id: matterId, data: null, error: "The E&O waterfall could not be loaded." }); }
+        if (!r.ok) setLoaded({ id: matterId, key: refreshKey, data: null, error: j.error || "The E&O waterfall could not be loaded." });
+        else setLoaded({ id: matterId, key: refreshKey, data: j.waterfall, error: "" });
+      } catch { if (active) setLoaded({ id: matterId, key: refreshKey, data: null, error: "The E&O waterfall could not be loaded." }); }
+      finally { if (active) setRefreshing(false); }
     })();
     return () => { active = false; };
-  }, [demo, matterId, waterfall]);
+  }, [demo, matterId, waterfall, refreshKey, savedRunId]);
 
   useEffect(() => { setSelectedId(null); }, [matterId, demo]);
 
@@ -85,6 +96,19 @@ export default function EoWaterfallPanel({ demo, matterId, waterfall, className 
   const pct = (n: number) => `${(n / max) * 100}%`;
   const signed = (b: EoStep) => b.amount === null ? NOT_DETERMINABLE : `${b.kind === "reduction" ? "−" : ""}${money(b.amount)}`;
 
+  const short = (id: string) => id.slice(0, 8);
+  const syncNotes: { text: string; tone: "info" | "warn" }[] = [];
+  if (!demo && !illustrative && data) {
+    if (refreshing) syncNotes.push({ text: "Reloading from the matter's saved economics runs…", tone: "info" });
+    else if (savedRunId && loaded?.key === refreshKey) {
+      if (data.basis?.economicsRunId === savedRunId) {
+        syncNotes.push({ text: `Showing the economics run just saved (${short(savedRunId)}, ${data.basis.reviewStatus}).`, tone: "info" });
+        if (data.defaultRunId && data.defaultRunId !== savedRunId) syncNotes.push({ text: `This run is not yet the matter's governing economics. The matter's default waterfall still uses run ${short(data.defaultRunId)} until the new run is validated or selected as authoritative.`, tone: "warn" });
+      } else syncNotes.push({ text: `The economics run just saved (${short(savedRunId)}) could not be shown in this waterfall.`, tone: "warn" });
+    }
+    if (previewOnly) syncNotes.push({ text: "Preview only. The scenario above was recalculated but not saved, so this waterfall still reflects the matter's saved economics runs.", tone: "warn" });
+  }
+
   const header = <div className="page-title">
     <div>
       <div className="eyebrow">{illustrative ? "ILLUSTRATIVE DATA." : "MATTER SOURCE RECORDS"}</div>
@@ -98,12 +122,13 @@ export default function EoWaterfallPanel({ demo, matterId, waterfall, className 
 
   let body: React.ReactNode;
   if (!demo && !matterId && !waterfall) body = <p className="eo-hint">Select a persistent matter to view its E&amp;O waterfall.</p>;
-  else if (!data && loaded?.error) body = <div className="notice">{loaded.error}</div>;
+  else if (!data && loaded?.error) body = <div className="notice">{savedRunId && loaded.key === refreshKey ? `The economics run was saved, but the waterfall could not be reloaded. ${loaded.error}` : loaded.error}</div>;
   else if (!data) body = <p className="eo-hint" role="status">Loading matter source records…</p>;
   else body = <>
     <div className="notice"><strong>{illustrative ? "Not for reliance." : "Validate before relying."}</strong> {illustrative
       ? "Amounts and clause references are invented for this prototype. Do not rely on them until a lawyer validates the source agreement and interpretation."
       : "Do not rely on these figures until a lawyer validates the source agreement, the economics inputs and the interpretation."}</div>
+    {syncNotes.length > 0 && <div className="eo-sync" role="status" aria-live="polite">{syncNotes.map(n => <p key={n.text} className={n.tone === "warn" ? "eo-sync-warn" : undefined}>{n.text}</p>)}</div>}
     {data.basis && <p className="eo-basis">Basis: economics run {data.basis.economicsRunId.slice(0, 8)}{data.basis.agreementVersion ? ` · ${data.basis.agreementVersion}` : " · Legacy unbound run"} · {data.basis.reviewStatus}{data.basis.authoritative ? " · Authoritative" : ""}{data.basis.formulaVersion ? ` · ${data.basis.formulaVersion}` : ""}</p>}
     {data.warnings.length > 0 && <ul className="eo-warnings">{data.warnings.map(w => <li key={w}>{w}</li>)}</ul>}
     <div className={`eo-chart${known.length ? "" : " eo-empty"}`} role="group" aria-label={`E&O inventory waterfall, ${illustrative ? "illustrative" : "matter"} amounts in US dollars`}>

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { buildSync } from 'esbuild';
 
 const code = buildSync({ stdin: { contents: `export * from './lib/eoWaterfall'; export { calculateEconomics, validateDisputedEoAmount } from './lib/economics';`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node', alias: { '@': process.cwd() } }).outputFiles[0].text;
-const { deriveEoWaterfall, selectEconomicsRun, NOT_DETERMINABLE, calculateEconomics, validateDisputedEoAmount } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+const { deriveEoWaterfall, EoRunNotFoundError, selectEconomicsRun, NOT_DETERMINABLE, calculateEconomics, validateDisputedEoAmount } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const inputs = { annualRevenue: 100000000, grossMarginPct: 8, paymentDays: 60, baselinePaymentDays: 45, carryingCostPct: 10, inventoryOnHand: 10000000, ncnrExposure: 2000000, forecastReductionPct: 50, warrantyRatePct: 0.5, terminationCoveragePct: 60, liabilityCap: 5000000, modeledClaim: 4000000 };
 const outputs = calculateEconomics(inputs);
@@ -121,3 +121,17 @@ for (const bad of ['900000', 'abc', Number.NaN, Infinity, -5, unrec + 1, 2e18, t
   assert.equal(validateDisputedEoAmount(bad, unrec, MAX).ok, false, `must reject ${String(bad)}`);
 }
 console.log('PASS disputed input validation (blank accepted as absent; text, negative, non-finite and over-limit rejected)');
+
+// 11. Requested run (used right after a save): derive from that run, report the default separately.
+const validatedA = run({ id: 'run-a', created_at: '2026-01-01T00:00:00Z' });
+const savedB = run({ id: 'run-b', review_status: 'UNREVIEWED', created_at: '2026-02-01T00:00:00Z', inputs: { ...inputs, disputedEoAmount: 400000 } });
+w = deriveEoWaterfall({ economicsRuns: [savedB, validatedA] });
+assert.equal(w.basis.economicsRunId, 'run-a'); assert.equal(w.defaultRunId, 'run-a');
+w = deriveEoWaterfall({ economicsRuns: [savedB, validatedA] }, { runId: 'run-b' });
+assert.equal(w.basis.economicsRunId, 'run-b'); assert.equal(w.defaultRunId, 'run-a');
+near(byId(w, 'disputed').amount, 400000);
+near(byId(w, 'customer-liable').amount + byId(w, 'disputed').amount + byId(w, 'flex-risk').amount, byId(w, 'total').amount);
+assert.ok(w.warnings.some(x => /not been validated/.test(x)));
+assert.throws(() => deriveEoWaterfall({ economicsRuns: [validatedA] }, { runId: 'missing' }), EoRunNotFoundError);
+assert.throws(() => deriveEoWaterfall({ economicsRuns: [run({ id: 'rej', review_status: 'REJECTED' })] }, { runId: 'rej' }), EoRunNotFoundError);
+console.log('PASS requested run derivation, default run reported, missing or rejected run refused');
