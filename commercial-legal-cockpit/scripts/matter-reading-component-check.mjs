@@ -39,4 +39,28 @@ try {
  assert.match(impactText,/doc-B/);
  assert.match(impactText,/fact-eo/);
  console.log('PASS financial impact displays kind, full citation and source fact IDs');
+ reading.calendar = [
+  { id:'cal-dated',kind:'inference',domain:'termination',description:'Termination notice for the term ending 2027-01-14 is due 2026-10-16, which is 90 days before that date.',date:'2026-10-16',operative:true,basis:'Counted 90 calendar days back from the stated term end.',depends_on:['fact-term'],citations:[{quote:'Either party may terminate on ninety (90) days notice before the expiration of the term.',originalFilename:'B.txt',sourceDocumentId:'doc-B',section:'4.1'}] },
+  { id:'cal-undated',kind:'fact',domain:'forecast',description:'End-of-life notice period is 180 days. It is counted back from an end-of-life or last-time-buy date the text does not state, so no calendar date can be determined.',date:null,operative:true,basis:'The cited clause states the notice period but no date to count it from.',depends_on:['fact-eol'],citations:[{quote:'Manufacturer shall give one hundred eighty (180) days notice of end-of-life.',originalFilename:'B.txt',sourceDocumentId:'doc-B',section:'5.2'}] },
+ ];
+ await page.getByTestId('read-documents').click();
+ await page.getByTestId('matter-reading-calendar-entry').first().waitFor();
+ const calendarSection = page.getByRole('region', { name: 'Notice calendar' });
+ assert.equal(await calendarSection.count(), 1, 'The calendar is a labelled region');
+ const calendarEntries = page.getByTestId('matter-reading-calendar-entry');
+ assert.equal(await calendarEntries.count(), 2);
+ const datedText = await calendarEntries.nth(0).innerText();
+ assert.match(datedText, /^2026-10-16/);
+ assert.match(datedText, /Termination notice/);
+ assert.match(datedText, /Calculated inference/);
+ assert.match(datedText, /ninety \(90\) days/);
+ assert.match(datedText, /B\.txt · Section 4\.1 · Source doc-B/);
+ assert.equal(await calendarEntries.nth(0).locator('time').getAttribute('datetime'), '2026-10-16');
+ const undatedText = await calendarEntries.nth(1).innerText();
+ assert.match(undatedText, /^Undated/);
+ assert.match(undatedText, /End-of-life notice/);
+ assert.match(undatedText, /Why it is undated/);
+ assert.match(undatedText, /no calendar date can be determined/);
+ assert.equal(await calendarEntries.nth(1).locator('time').count(), 0, 'An undated entry shows no date');
+ console.log('PASS notice calendar shows ISO dates, undated reasons and citations');
 } finally { await browser.close(); }

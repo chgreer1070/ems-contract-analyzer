@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { MatterReadingError, buildMatterReadingRequest } from "../lib/matterDocumentReading.mjs";
+import { MatterReadingError, buildMatterReadingRequest, projectReadingCalendar } from "../lib/matterDocumentReading.mjs";
 
 const ready = (overrides = {}) => ({
   id: "00000000-0000-4000-8000-0000000000a1",
@@ -98,6 +98,24 @@ assert.throws(
   (error) => error instanceof MatterReadingError && error.status === 404,
 );
 
+const calendar = projectReadingCalendar(
+  {
+    calendar: [
+      { id: "u1", kind: "fact", domain: "termination", description: "Termination notice period is 30 days.", date: null, operative: true, basis: "No date to count from.", depends_on: ["f1"], citations: [{ document_name: "svc-base", document_id: "x", section: "4.1", quote: "thirty (30) days" }] },
+      { id: "d2", kind: "inference", domain: "notice", description: "Later", date: "2026-11-15", operative: true, basis: "Counted.", depends_on: [], citations: [] },
+      { id: "d1", kind: "fact", domain: "general", description: "Earlier", date: "2024-01-15", operative: true, basis: "Stated.", depends_on: [], citations: [] },
+      { id: "bad", kind: "fact", domain: "general", description: "Not ISO", date: "January 15, 2024", operative: true, basis: "", citations: [] },
+    ],
+  },
+  [{ id: ready().id, filename: "sample-msa.txt", serviceName: "svc-base" }],
+);
+assert.deepEqual(calendar.map(entry => entry.id), ["d1", "d2", "u1", "bad"]);
+assert.deepEqual(calendar.map(entry => entry.date), ["2024-01-15", "2026-11-15", null, null]);
+assert.equal(calendar[2].citations[0].sourceDocumentId, ready().id);
+assert.equal(calendar[2].citations[0].originalFilename, "sample-msa.txt");
+assert.deepEqual(calendar[3].depends_on, []);
+assert.deepEqual(projectReadingCalendar({}, []), []);
+
 const route = readFileSync("app/api/matters/[id]/reading/route.ts", "utf8");
 const page = readFileSync("app/matters/[id]/page.tsx", "utf8");
 const panel = readFileSync("components/MatterDocumentReading.tsx", "utf8");
@@ -114,6 +132,11 @@ assert.match(panel, /does not save this as a decision/);
 assert.match(panel, /Kept as evidence, not read as the agreement/);
 assert.match(panel, /effective date written in each amendment/);
 assert.match(panel, /order is ambiguous/);
+assert.match(route, /calendar: projectReadingCalendar\(analysis, reading\.documents\)/);
+assert.match(panel, /Notice calendar/);
+assert.match(panel, /"Undated"/);
+assert.match(panel, /<time dateTime=\{entry\.date\}>/);
+assert.match(panel, /aria-labelledby=\{`matter-reading-calendar-/);
 assert.doesNotMatch(route, /amendmentOrderConfirmed/);
 assert.doesNotMatch(panel, /amendmentOrderConfirmed|Move earlier|explicitly confirmed|I have reviewed and confirm/);
 assert.doesNotMatch(panel, /contracttwinCoreClient|LEGAL_RELIANCE_ENABLED|\/api\/decisions/);

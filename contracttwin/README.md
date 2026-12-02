@@ -124,7 +124,24 @@ PDF tables are read with pdfplumber. A page with no machine-readable text is fla
 
 ## Cockpit
 
-The cockpit file `commercial-legal-cockpit/lib/contracttwinCoreClient.ts` can POST text to this service when it is given the service key. A matter screen can open the made-up Harborline sample at `/reading`. The matter screen does not call this client and does not send the matter's documents. The sample response is not a legal-reliance record.
+The cockpit file `commercial-legal-cockpit/lib/contracttwinCoreClient.ts` can POST text to this service when it is given the service key. A matter screen can open the made-up Harborline sample at `/reading`.
+
+A matter screen can also read its own stored documents. The "Read this matter's documents" panel posts to `/api/matters/[id]/reading`, which checks that the person can view the matter, loads the chosen base agreement and amendments, confirms each file still matches its verified hash, and sends the extracted text to this service. Only server-verified, clean, plain-text or PDF files are read. Word files stay evidence and are not sent. The panel shows the cited facts, the notice calendar, and the exposure lines. Neither the sample response nor a matter reading is saved as a decision or a legal-reliance record.
+
+## Notice calendar
+
+Each calendar entry has an ISO-8601 `date` (`YYYY-MM-DD`) or `null`, a plain `description`, a `basis` that says how the date was found or why there is none, the `citations` it rests on, and the `depends_on` fact IDs. A date is given only when the text states it, or when it can be counted from dates and day counts the text states. Otherwise the entry is undated and says why.
+
+| Entry | Dated when | Otherwise |
+| --- | --- | --- |
+| Effective date, term end, amendment effective dates | The text states the date. | Not listed. |
+| Price-adjustment notice (`notice_days_before_anniversary`) | The effective date and term end are both stated. One entry per anniversary, counted in calendar days. | Undated: the effective date or term end is missing. |
+| Business-day notice (`notice_business_days`) | The text names the anchor date and defines business days as Monday to Friday with no holidays removed. | A recurring rule entry, plus an undated entry when the business-day meaning or holiday list is missing. |
+| Termination notice (`termination_notice_days`) | The sentence counts the notice back from the end of the term (for example "ninety (90) days before the expiration of the then-current term") and the term end is stated. The date is the term end minus the stated days. | Undated: the notice runs back from a termination date the terminating party chooses. |
+| End-of-life notice (`eol_notice_days`) | Same term-end rule as termination. | Undated: it runs back from an end-of-life or last-time-buy date the text does not state. |
+| Other day-count notice (`notice_days`) | Same term-end rule as termination. | Undated: the text states no dated event to count it from. |
+
+A termination or end-of-life sentence also yields a general `notice_days` fact. The calendar keeps one entry for that sentence, under the more specific type. Superseded and conflicting notice facts are left off. When a dated term-end notice mentions renewal, only the stated term end is dated, because a renewal term ends on a date the text does not state. A term written only as a length ("three (3) years from the Effective Date") is not turned into a term end, so a notice tied to it stays undated. Counted dates are inferences, and each one is quote-checked like any other derived statement.
 
 ## What this is not
 
