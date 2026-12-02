@@ -188,7 +188,9 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
               <p data-testid="reading-amendment-order">
                 Amendments are read by the effective date written in each amendment. The order you select them does not
                 matter. An amendment with no stated effective date is refused. If two amendments state the same effective
-                date, the reading stops because that order is ambiguous.
+                date, the reading stops because that order is ambiguous. A section an amendment replaces, restates, or changes
+                word for word (&ldquo;substituting X for Y&rdquo;) is read as amended and cites both the amendment and the original
+                text. A change the reading cannot pin to one place is listed as a warning, and the earlier text stays.
               </p>
             ) : null}
             <button

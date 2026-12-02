@@ -498,7 +498,7 @@ B. Section 1.2 is amended by substituting five (5) days for ten (10) days.
     assert any("was not applied in full" in warning for warning in result.warnings)
 
 
-def test_an_unparsed_amendment_leaves_the_original_term_and_says_so() -> None:
+def test_a_plain_word_substitution_is_applied_and_cites_both_documents() -> None:
     base = """1. Pricing
 
 1.1 Payment. Customer shall pay each undisputed invoice within sixty (60) days after the invoice date.
@@ -521,8 +521,16 @@ Section 1.1 is amended by substituting thirty (30) days for sixty (60) days.
     operative = {
         fact.attributes["net_days"] for fact in result.facts if fact.operative and "net_days" in fact.attributes
     }
-    assert operative == {60}
-    assert any("was not applied" in warning for warning in result.warnings)
+    assert operative == {30}
+    superseded = {
+        fact.attributes["net_days"] for fact in result.facts if not fact.operative and "net_days" in fact.attributes
+    }
+    assert superseded == {60}
+    payment = next(fact for fact in result.facts if fact.operative and fact.attributes.get("net_days") == 30)
+    assert [citation.document_id for citation in payment.citations] == ["doc-amendment-1", "doc-base"]
+    assert payment.citations[0].quote == "Section 1.1 is amended by substituting thirty (30) days for sixty (60) days."
+    assert "sixty (60) days" in payment.citations[1].quote
+    assert not any("was not applied" in warning for warning in result.warnings)
     assert not any("could not be read" in warning for warning in result.warnings)
 
 
