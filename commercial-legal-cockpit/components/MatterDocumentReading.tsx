@@ -43,6 +43,27 @@ type ReadingResponse = {
   impacts: ReadingImpact[];
 };
 
+type ReadingDeadline = {
+  id: string;
+  kind: "fact" | "inference" | "assumption";
+  domain: "notice" | "excess_and_obsolete";
+  description: string;
+  date: string | null;
+  operative: boolean;
+  basis: string;
+  depends_on: string[];
+  citations: ReadingFact["citations"];
+};
+
+type DeadlinesResponse = {
+  disclaimer: string;
+  notes: string[];
+  warnings: string[];
+  operativeStatusUncertain: boolean;
+  deadlines: ReadingDeadline[];
+  assumptions: ReadingFact[];
+};
+
 const box = {
   background: "white",
   border: "1px solid #e0e5ea",
@@ -83,8 +104,10 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [baseId, setBaseId] = useState("");
   const [amendmentIds, setAmendmentIds] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [busyTarget, setBusyTarget] = useState<"reading" | "deadlines" | null>(null);
   const [reading, setReading] = useState<ReadingResponse | null>(null);
+  const [deadlinesReading, setDeadlinesReading] = useState<DeadlinesResponse | null>(null);
+  const busy = busyTarget !== null;
 
   useEffect(() => {
     let cancelled = false;
@@ -108,9 +131,10 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const wordFiles = (documents ?? []).filter((document) => document.extraction_method === "DOCX_OOXML_EVIDENCE");
 
   async function readDocuments() {
-    setBusy(true);
+    setBusyTarget("reading");
     setError(null);
     setReading(null);
+    setDeadlinesReading(null);
     try {
       const response = await fetch(`/api/matters/${matterId}/reading`, {
         method: "POST",
@@ -123,7 +147,28 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "The matter reading could not be completed.");
     } finally {
-      setBusy(false);
+      setBusyTarget(null);
+    }
+  }
+
+  async function readDeadlines() {
+    setBusyTarget("deadlines");
+    setError(null);
+    setReading(null);
+    setDeadlinesReading(null);
+    try {
+      const response = await fetch(`/api/matters/${matterId}/reading/deadlines`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: amendmentIds }),
+      });
+      const body = (await response.json()) as DeadlinesResponse & { error?: string };
+      if (!response.ok) throw new Error(body.error || "The matter reading could not be completed.");
+      setDeadlinesReading(body);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "The matter reading could not be completed.");
+    } finally {
+      setBusyTarget(null);
     }
   }
 
@@ -152,7 +197,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 data-testid="reading-base"
                 disabled={busy}
                 value={baseId}
-                onChange={(event) => { setBaseId(event.target.value); setReading(null); }}
+                onChange={(event) => { setBaseId(event.target.value); setReading(null); setDeadlinesReading(null); }}
                 style={{ display: "block", marginTop: 4, padding: 8, maxWidth: 480 }}
               >
                 <option value="">Choose a document</option>
@@ -174,6 +219,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                       checked={amendmentIds.includes(document.id)}
                       onChange={(event) => {
                         setReading(null);
+                        setDeadlinesReading(null);
                         setAmendmentIds((current) =>
                           event.target.checked ? [...current, document.id] : current.filter((id) => id !== document.id),
                         );
@@ -191,15 +237,26 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 date, the reading stops because that order is ambiguous.
               </p>
             ) : null}
-            <button
-              type="button"
-              data-testid="read-documents"
-              disabled={!baseId || busy}
-              onClick={() => void readDocuments()}
-              style={{ justifySelf: "start", padding: "9px 13px", border: 0, borderRadius: 8, background: "#17212b", color: "white", fontWeight: 800 }}
-            >
-              {busy ? "Reading…" : "Read these documents"}
-            </button>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                data-testid="read-documents"
+                disabled={!baseId || busy}
+                onClick={() => void readDocuments()}
+                style={{ padding: "9px 13px", border: 0, borderRadius: 8, background: "#17212b", color: "white", fontWeight: 800 }}
+              >
+                {busyTarget === "reading" ? "Reading…" : "Read these documents"}
+              </button>
+              <button
+                type="button"
+                data-testid="read-deadlines"
+                disabled={!baseId || busy}
+                onClick={() => void readDeadlines()}
+                style={{ padding: "9px 13px", border: "1px solid #17212b", borderRadius: 8, background: "white", color: "#17212b", fontWeight: 800 }}
+              >
+                {busyTarget === "deadlines" ? "Reading deadlines…" : "Read notice deadlines"}
+              </button>
+            </div>
           </div>
         ) : null}
         {wordFiles.length > 0 ? (
@@ -242,6 +299,53 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 </li>
               ))}
             </ul>
+          </div>
+        ) : null}
+        {deadlinesReading ? (
+          <div data-testid="matter-reading-deadlines" style={{ marginTop: 14 }}>
+            <p data-testid="matter-reading-disclaimer">{deadlinesReading.disclaimer}</p>
+            {deadlinesReading.notes.map((note) => (
+              <p key={note} data-testid="matter-reading-note">{note}</p>
+            ))}
+            {deadlinesReading.warnings.map((warning, index) => (
+              <p role="alert" key={index} data-testid="matter-reading-warning">{warning}</p>
+            ))}
+            {deadlinesReading.deadlines.length === 0 ? (
+              <p data-testid="matter-reading-deadlines-empty">No counted notice deadlines were found in these documents.</p>
+            ) : (
+              <ul>
+                {deadlinesReading.deadlines.map((deadline) => (
+                  <li key={deadline.id} data-testid="matter-reading-deadline">
+                    {readingFactLabel(deadline, deadlinesReading.operativeStatusUncertain)}
+                    {deadline.date ? `${deadline.date} — ` : "Undated rule — "}
+                    {deadline.description}
+                    <div><small>{deadline.basis}</small></div>
+                    {deadline.citations.map((citation, index) => (
+                      <blockquote key={index} data-testid="matter-reading-quote">
+                        {citation.quote}
+                        <footer>{citation.originalFilename}{citation.section ? ` · Section ${citation.section}` : ""}{citation.sourceDocumentId ? ` · Source ${citation.sourceDocumentId}` : ""}</footer>
+                      </blockquote>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {deadlinesReading.assumptions.length > 0 ? (
+              <ul>
+                {deadlinesReading.assumptions.map((assumption) => (
+                  <li key={assumption.id} data-testid="matter-reading-deadline-assumption">
+                    {readingFactLabel(assumption, deadlinesReading.operativeStatusUncertain)}
+                    {assumption.statement}
+                    {assumption.citations.map((citation, index) => (
+                      <blockquote key={index} data-testid="matter-reading-quote">
+                        {citation.quote}
+                        <footer>{citation.originalFilename}{citation.section ? ` · Section ${citation.section}` : ""}{citation.sourceDocumentId ? ` · Source ${citation.sourceDocumentId}` : ""}</footer>
+                      </blockquote>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         ) : null}
       </div>

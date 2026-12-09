@@ -6,12 +6,45 @@ export class MatterReadingError extends Error {
   }
 }
 
-export const MATTER_READING_LIMITS = { documents: 12, characters: 1_500_000 };
+export const MATTER_READING_LIMITS = { documents: 12, characters: 1_500_000, bodyBytes: 16_384 };
 
+const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const BASE_TYPES = new Set(["MSA", "SOW", "EXHIBIT", "QUALITY", "PRICING", "PURCHASE_ORDER", "OTHER"]);
 
 function fail(message, status = 409) {
   throw new MatterReadingError(message, status);
+}
+
+export async function readMatterReadingBody(request) {
+  const reader = request.body?.getReader();
+  if (!reader) fail("JSON body required.", 400);
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MATTER_READING_LIMITS.bodyBytes) {
+      await reader.cancel();
+      fail("Request exceeds 16 KiB.", 413);
+    }
+    chunks.push(value);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    fail("Valid JSON required.", 400);
+  }
+}
+
+export function parseMatterReadingDocumentIds(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) fail("JSON object required.", 400);
+  if (typeof body.baseDocumentId !== "string" || !UUID_PATTERN.test(body.baseDocumentId)) fail("Choose the base agreement.", 400);
+  const amendments = body.amendmentDocumentIds ?? [];
+  if (!Array.isArray(amendments) || amendments.some((id) => typeof id !== "string" || !UUID_PATTERN.test(id))) {
+    fail("Amendments must be a list of documents in this matter.", 400);
+  }
+  return { baseDocumentId: body.baseDocumentId, amendmentDocumentIds: amendments };
 }
 
 export function assertReadable(document) {
@@ -126,6 +159,43 @@ export function projectReadingCitations(citations, documents) {
 
 export function projectReadingFacts(analysis, documents) {
   return analysis.facts.map(fact => ({ ...fact, citations: projectReadingCitations(fact.citations, documents) }));
+}
+
+const NOTICE_DEADLINE_DOMAINS = new Set(["notice", "excess_and_obsolete"]);
+const NON_DEADLINE_WARNING_RE = /^(?:Section [^:]+: (?:Possible walk-away\.|The (?:warranty dollar reserve|forecast volume|dollar value of consigned inventory|dollar late fee) cannot be determined)\b|No operative (?:pricing|NCNR|excess-and-obsolete) term was found\.$)/;
+
+export function projectReadingDeadlineWarnings(warnings) {
+  return (warnings ?? []).filter(warning => !NON_DEADLINE_WARNING_RE.test(warning));
+}
+
+export function projectReadingDeadlines(analysis, documents) {
+  return (analysis.calendar ?? [])
+    .filter(entry => entry.operative && NOTICE_DEADLINE_DOMAINS.has(entry.domain))
+    .map(entry => ({
+      id: entry.id,
+      kind: entry.kind,
+      domain: entry.domain,
+      description: entry.description,
+      date: entry.date,
+      operative: entry.operative,
+      basis: entry.basis,
+      depends_on: Array.isArray(entry.depends_on) ? [...entry.depends_on] : [],
+      citations: projectReadingCitations(entry.citations, documents),
+    }));
+}
+
+export function projectReadingDeadlineAssumptions(analysis, deadlines, documents) {
+  const dependedIds = new Set(deadlines.flatMap(entry => entry.depends_on));
+  return (analysis.facts ?? [])
+    .filter(fact => fact.kind === "assumption" && dependedIds.has(fact.id))
+    .map(fact => ({
+      id: fact.id,
+      kind: fact.kind,
+      domain: fact.domain,
+      statement: fact.statement,
+      operative: fact.operative,
+      citations: projectReadingCitations(fact.citations, documents),
+    }));
 }
 
 export function readingFactLabel(fact, uncertain) {
