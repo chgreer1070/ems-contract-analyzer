@@ -1,4 +1,16 @@
+import { readFileSync } from "node:fs";
+import { rm, stat } from "node:fs/promises";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { analyzeAgreementText } from "../lib/contracttwinCoreClient";
+import {
+  buildMatterReadingRequest,
+  projectReadingCitations,
+  projectReadingDeadlineWarnings,
+  projectReadingDeadlines,
+  projectReadingFacts,
+  type MatterReadingDocument,
+} from "../lib/matterDocumentReading.mjs";
 
 const matterId = "00000000-0000-4000-8000-000000000010";
 const baseId = "00000000-0000-4000-8000-0000000000a1";
@@ -166,4 +178,237 @@ test("an undated amendment and a tied date are shown with the stated reason", as
   await page.getByTestId("read-documents").click();
   await expect(page.getByTestId("matter-reading-error")).toContainText("ambiguous");
   await expect(page.getByTestId("matter-reading-fact")).toHaveCount(0);
+});
+
+test("notice deadlines show Harborline amended, base-only, missing business day, and February 29 assumption cases", async ({ page }) => {
+  const serviceUrl = process.env.CONTRACTTWIN_CORE_URL ?? "http://127.0.0.1:8080";
+  const apiKey = process.env.CONTRACTTWIN_API_KEY ?? "e2e-reading-key";
+  const configDir = path.resolve(__dirname, "..");
+  const fixturesDir = path.resolve(configDir, "..", "contracttwin", "tests", "fixtures");
+
+  const msaDocId = "00000000-0000-4000-8000-0000000000d1";
+  const amendDocId = "00000000-0000-4000-8000-0000000000d2";
+  const noBizDocId = "00000000-0000-4000-8000-0000000000d3";
+  const leapDocId = "00000000-0000-4000-8000-0000000000d4";
+
+  const texts: Record<string, string> = {
+    [msaDocId]: readFileSync(path.join(fixturesDir, "harborline_msa.txt"), "utf8"),
+    [amendDocId]: readFileSync(path.join(fixturesDir, "harborline_amendment_1.txt"), "utf8"),
+    [noBizDocId]:
+      "1. Notices\n\n1.1 E&O Notice. Customer shall give written notice of claimed Excess and Obsolete inventory no later than ten (10) business days after June 30, 2025.\n",
+    [leapDocId]: [
+      "LEAP AGREEMENT",
+      "",
+      'This Leap Agreement is entered into as of February 29, 2024 (the "Effective Date"), by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.',
+      "",
+      "The initial term begins on the Effective Date and continues until March 1, 2025.",
+      "",
+      "1. Pricing",
+      "",
+      "1.1 Price Notice. Manufacturer shall give written notice at least sixty (60) days before each anniversary of the Effective Date before an annual price adjustment may take effect.",
+      "",
+    ].join("\n"),
+  };
+
+  const docs = [
+    [msaDocId, "harborline_msa.txt", "MSA"],
+    [amendDocId, "harborline_amendment_1.txt", "AMENDMENT"],
+    [noBizDocId, "missing-business-day.txt", "MSA"],
+    [leapDocId, "leap-msa.txt", "MSA"],
+  ].map(([id, filename, document_type]) => ({
+    id,
+    filename,
+    document_type,
+    extraction_method: "PLAIN_TEXT",
+    extraction_status: "EXTRACTED",
+    integrity_status: "SERVER_VERIFIED",
+    security_scan_status: "CLEAN",
+    deletion_status: "ACTIVE",
+    source_status: "EXECUTED",
+  }));
+
+  const readingDocs: MatterReadingDocument[] = docs.map((doc) => ({
+    id: doc.id,
+    filename: doc.filename,
+    documentType: doc.document_type,
+    extractionMethod: doc.extraction_method,
+    extractionStatus: doc.extraction_status,
+    integrityStatus: doc.integrity_status,
+    securityScanStatus: doc.security_scan_status,
+    deletionStatus: doc.deletion_status,
+    sourceStatus: doc.source_status,
+  }));
+
+  await page.setViewportSize({ width: 1280, height: 1400 });
+  await page.route(`**/api/matters/${matterId}/documents`, (route) =>
+    route.fulfill({ json: { ok: true, mode: "database", documents: docs } }),
+  );
+  await page.route(`**/api/matters/${matterId}/reading/deadlines`, async (route) => {
+    const body = route.request().postDataJSON() as { baseDocumentId: string; amendmentDocumentIds?: string[] };
+    const req = buildMatterReadingRequest({
+      documents: readingDocs,
+      chunksByDocumentId: new Map(Object.entries(texts).map(([id, text]) => [id, [text]])),
+      baseDocumentId: body.baseDocumentId,
+      amendmentDocumentIds: body.amendmentDocumentIds ?? [],
+    });
+    const analysis = await analyzeAgreementText(
+      serviceUrl,
+      { agreement_key: `e2e-deadlines:${matterId}`, base: req.base, amendments: req.amendments },
+      { apiKey },
+    );
+    const deadlines = projectReadingDeadlines(analysis, req.documents);
+    const warnings = projectReadingDeadlineWarnings(analysis.warnings);
+    await route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        disclaimer: analysis.disclaimer,
+        notes: req.notes,
+        warnings,
+        operativeStatusUncertain: warnings.length > 0 || req.notes.length > 0,
+        documents: req.documents,
+        deadlines,
+      },
+    });
+  });
+  await page.route(`**/api/matters/${matterId}/reading`, async (route) => {
+    if (route.request().url().endsWith("/reading/deadlines")) {
+      await route.fallback();
+      return;
+    }
+    const body = route.request().postDataJSON() as { baseDocumentId: string; amendmentDocumentIds?: string[] };
+    const req = buildMatterReadingRequest({
+      documents: readingDocs,
+      chunksByDocumentId: new Map(Object.entries(texts).map(([id, text]) => [id, [text]])),
+      baseDocumentId: body.baseDocumentId,
+      amendmentDocumentIds: body.amendmentDocumentIds ?? [],
+    });
+    const analysis = await analyzeAgreementText(
+      serviceUrl,
+      { agreement_key: `e2e-reading:${matterId}`, base: req.base, amendments: req.amendments },
+      { apiKey },
+    );
+    await route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        disclaimer: analysis.disclaimer,
+        notes: req.notes,
+        warnings: analysis.warnings,
+        operativeStatusUncertain: analysis.warnings.length > 0 || req.notes.length > 0,
+        documents: req.documents,
+        facts: projectReadingFacts(analysis, req.documents),
+        deadlines: projectReadingDeadlines(analysis, req.documents),
+        impacts: analysis.exposure.domains.flatMap((domain) =>
+          domain.impacts.map((impact) => ({
+            domain: domain.domain,
+            area: impact.area,
+            summary: impact.summary,
+            amount: impact.amount,
+            determination: impact.determination,
+            kind: impact.kind,
+            citations: projectReadingCitations(impact.citations, req.documents),
+            source_fact_ids: impact.source_fact_ids,
+          })),
+        ),
+      },
+    });
+  });
+
+  const saveVerifiedScreenshot = async (filename: string) => {
+    const outPath = path.resolve(configDir, "test-results", filename);
+    await rm(outPath, { force: true });
+    await page.getByTestId("matter-document-reading").screenshot({ path: outPath });
+    const fileStat = await stat(outPath);
+    expect(fileStat.isFile(), `${filename} is missing`).toBe(true);
+    expect(fileStat.size, `${filename} is empty`).toBeGreaterThan(0);
+  };
+
+  await page.goto(`/matters/${matterId}`);
+
+  // Case (1): Harborline base + Amendment No. 1 (AC1, AC2, AC4)
+  await page.getByTestId("reading-base").selectOption(msaDocId);
+  await page.getByLabel("harborline_amendment_1.txt", { exact: true }).check();
+  await page.getByTestId("read-deadlines").click();
+
+  const section = page.getByTestId("matter-reading-deadlines-section");
+  await expect(section.getByRole("heading", { name: "Notice deadlines", exact: true })).toBeVisible();
+  await expect(page.getByTestId("matter-reading-deadlines-note")).toHaveText(
+    "This list is not a reminder, sends no notice, and is not a decision.",
+  );
+
+  const eoRow = page.getByTestId("matter-reading-deadline").filter({ hasText: "2025-07-14" });
+  await expect(eoRow).toContainText("Calculated inference");
+  await expect(eoRow).toContainText(
+    "5.3 E&O Notice. Customer shall give written notice of claimed Excess and Obsolete inventory no later than ten (10) business days after the end of the calendar quarter in which the inventory became Excess and Obsolete. For the calendar quarter ending June 30, 2025, that notice is due ten (10) business days after June 30, 2025.",
+  );
+  await expect(eoRow).toContainText("harborline_amendment_1.txt · Section 5.3");
+  await expect(eoRow).toContainText(
+    '1.1 "Business Day" means any day other than a Saturday or Sunday. The parties agree that public holidays are not excluded.',
+  );
+  await expect(eoRow).toContainText("harborline_msa.txt · Section 1.1");
+
+  // AC4: 2025-07-21 appears nowhere with amendment selected
+  await expect(section).not.toContainText("2025-07-21");
+
+  // AC2: two price-notice dates 2024-11-16 and 2025-11-16, each with >= 2 distinct quotes
+  const priceRows = page.getByTestId("matter-reading-deadline").filter({ hasText: "Price-adjustment notice" });
+  await expect(priceRows).toHaveCount(2);
+  await expect(priceRows.nth(0)).toContainText("2024-11-16");
+  await expect(priceRows.nth(1)).toContainText("2025-11-16");
+  expect(new Set(await priceRows.nth(0).getByTestId("matter-reading-deadline-quote").allInnerTexts()).size).toBeGreaterThanOrEqual(2);
+  expect(new Set(await priceRows.nth(1).getByTestId("matter-reading-deadline-quote").allInnerTexts()).size).toBeGreaterThanOrEqual(2);
+
+  await saveVerifiedScreenshot("ct02-ac1-harborline-amended.png");
+
+  // Verify "Notice deadlines" also renders under the facts when "Read these documents" is clicked
+  await page.getByTestId("read-documents").click();
+  await expect(page.getByTestId("matter-reading-fact").first()).toBeVisible();
+  await expect(page.getByTestId("matter-reading-deadlines-section").getByRole("heading", { name: "Notice deadlines", exact: true })).toBeVisible();
+  await expect(page.getByTestId("matter-reading-deadline").filter({ hasText: "2025-07-14" })).toContainText("Calculated inference");
+
+  // Case (2) AC3(a): Harborline base only -> E&O rule only, no E&O date
+  await page.getByLabel("harborline_amendment_1.txt", { exact: true }).uncheck();
+  await page.getByTestId("read-deadlines").click();
+  const baseEoRow = page.getByTestId("matter-reading-deadline").filter({ hasText: "Excess-and-obsolete notice is due 15 business days" });
+  await expect(baseEoRow).toContainText("Contractual fact");
+  await expect(baseEoRow).toContainText("Date cannot be determined");
+  await expect(baseEoRow).toContainText("The clause states the rule. It does not list every quarter-end.");
+  await expect(baseEoRow).toContainText("harborline_msa.txt · Section 5.3");
+  await expect(section).not.toContainText("2025-07-14");
+  await expect(section).not.toContainText("2025-07-21");
+
+  await saveVerifiedScreenshot("ct02-ac3a-harborline-base-only.png");
+
+  // Case (3) AC3(b): Made-up inline text with no business-day meaning -> E&O undated with reason
+  await page.getByTestId("reading-base").selectOption(noBizDocId);
+  await page.getByTestId("read-deadlines").click();
+  const noBizRow = page.getByTestId("matter-reading-deadline").filter({ hasText: "business-day meaning is missing" });
+  await expect(noBizRow).toContainText("Contractual fact");
+  await expect(noBizRow).toContainText("Date cannot be determined");
+  await expect(noBizRow).toContainText("missing-business-day.txt · Section 1.1");
+  await expect(section).not.toContainText("2025-07-14");
+
+  // Case (4) AC5: Made-up inline text with February 29 effective date -> Assumption item + 2024-12-30 and 2025-02-28 naming it
+  await page.getByTestId("reading-base").selectOption(leapDocId);
+  await page.getByTestId("read-deadlines").click();
+  const assumptionRow = page.getByTestId("matter-reading-deadline").filter({
+    has: page.getByTestId("matter-reading-deadline-kind").filter({ hasText: /^Assumption$/ }),
+  });
+  await expect(assumptionRow).toHaveCount(1);
+  await expect(assumptionRow).toContainText("2025 has no February 29");
+  await expect(assumptionRow).toContainText("Date cannot be determined");
+  await expect(assumptionRow).toContainText(
+    'This Leap Agreement is entered into as of February 29, 2024 (the "Effective Date"), by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.',
+  );
+  await expect(assumptionRow).toContainText("leap-msa.txt · Section Preamble");
+
+  const feb28Row = page.getByTestId("matter-reading-deadline").filter({ hasText: "The anniversary of the effective date in 2025 is 2025-02-28." });
+  const dec30Row = page.getByTestId("matter-reading-deadline").filter({ hasText: "Price-adjustment notice for the 2025-02-28 anniversary is due 2024-12-30" });
+  await expect(feb28Row.getByTestId("matter-reading-deadline-depends-on")).toContainText("Depends on Assumption (assumption-");
+  await expect(dec30Row.getByTestId("matter-reading-deadline-depends-on")).toContainText("Depends on Assumption (assumption-");
+
+  await saveVerifiedScreenshot("ct02-ac5-feb29-assumption.png");
 });

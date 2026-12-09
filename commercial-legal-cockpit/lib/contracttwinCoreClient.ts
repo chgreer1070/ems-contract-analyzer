@@ -44,6 +44,18 @@ export type ContractTwinImpact = {
   citations: ContractTwinCitation[];
 };
 
+export type ContractTwinCalendarEntry = {
+  id: string;
+  kind: StatementKind;
+  domain: string;
+  description: string;
+  date: string | null;
+  operative: boolean;
+  basis: string;
+  depends_on: string[];
+  citations: ContractTwinCitation[];
+};
+
 export type ContractTwinAnalysis = {
   analysis_id: string;
   engine_version: string;
@@ -75,16 +87,10 @@ export type ContractTwinAnalysis = {
     domain: string;
     statement: string;
     operative: boolean;
+    depends_on?: string[];
     citations: ContractTwinCitation[];
   }>;
-  calendar: Array<{
-    id: string;
-    kind: StatementKind;
-    description: string;
-    date: string | null;
-    operative: boolean;
-    citations: ContractTwinCitation[];
-  }>;
+  calendar: ContractTwinCalendarEntry[];
   exposure: {
     domains: Array<{
       domain: "pricing" | "ncnr" | "excess_and_obsolete";
