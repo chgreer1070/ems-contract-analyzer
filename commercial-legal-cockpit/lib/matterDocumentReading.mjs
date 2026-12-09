@@ -162,7 +162,7 @@ export function projectReadingFacts(analysis, documents) {
 }
 
 const NOTICE_DEADLINE_DOMAINS = new Set(["notice", "excess_and_obsolete"]);
-const NON_DEADLINE_WARNING_RE = /^(?:Section [^:]+: (?:Possible walk-away\.|The (?:warranty dollar reserve|forecast volume|dollar value of consigned inventory|dollar late fee) cannot be determined)\b|No operative (?:pricing|NCNR|excess-and-obsolete) term was found\.$)/;
+const NON_DEADLINE_WARNING_RE = /^Section [^:]+: (?:Possible walk-away\.|The (?:warranty dollar reserve|forecast volume|dollar value of consigned inventory|dollar late fee) cannot be determined)\b/;
 
 export function projectReadingDeadlineWarnings(warnings) {
   return (warnings ?? []).filter(warning => !NON_DEADLINE_WARNING_RE.test(warning));

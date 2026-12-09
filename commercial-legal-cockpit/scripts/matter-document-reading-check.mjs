@@ -325,6 +325,36 @@ try {
   assert.equal(harborlineBody.deadlines[3].citations[0].originalFilename, "harborline_amendment_1.txt");
   assert.equal(harborlineBody.deadlines[3].citations[1].originalFilename, "harborline_msa.txt");
 
+  mockAnalysis = (sentBody) => ({
+    analysis_id: "missing-eo-deadlines-test",
+    engine_version: "contracttwin-core-0.2.1",
+    extractor: "rules",
+    fallback_used: false,
+    review_required: true,
+    disclaimer: "This is a source-grounded reading aid.",
+    clause_register: [],
+    obligation_register: [],
+    facts: [{ id: "fact-term", kind: "fact", domain: "termination", statement: "The text states a convenience termination on 30 days' notice.", operative: true, citations: [cite("doc-base", sentBody.base.name, "5.2", msaTermination)] }],
+    calendar: [
+      cal("calendar-d0ebaa5f9c37", "fact", "general", "2024-01-15", "The agreement effective date is 2024-01-15.", "The date is stated in the cited text.", [cite("doc-base", sentBody.base.name, "Preamble", msaEffective)]),
+    ],
+    exposure: { domains: [] },
+    rejected: [],
+    warnings: ["No operative excess-and-obsolete term was found."],
+  });
+  const missingEoResponse = await postDeadlines(
+    new Request("http://local/api/matters/synthetic-matter/reading/deadlines", {
+      method: "POST",
+      body: JSON.stringify({ baseDocumentId: msaId, amendmentDocumentIds: [] }),
+    }),
+    { params: Promise.resolve({ id: "synthetic-matter" }) },
+  );
+  assert.equal(missingEoResponse.status, 200);
+  const missingEoBody = await missingEoResponse.json();
+  assert.deepEqual(missingEoBody.deadlines, []);
+  assert.deepEqual(missingEoBody.warnings, ["No operative excess-and-obsolete term was found."]);
+  assert.equal(missingEoBody.operativeStatusUncertain, true);
+
   storedRows[0].security_scan_status = "QUARANTINED";
   const quarantinedResponse = await postDeadlines(
     new Request("http://local/api/matters/synthetic-matter/reading/deadlines", {
