@@ -34,19 +34,10 @@ type ReadingImpact = {
   determination: "supported" | "cannot_be_determined";
 };
 
-type ReadingResponse = {
-  disclaimer: string;
-  notes: string[];
-  warnings: string[];
-  operativeStatusUncertain: boolean;
-  facts: ReadingFact[];
-  impacts: ReadingImpact[];
-};
-
 type ReadingDeadline = {
   id: string;
   kind: "fact" | "inference" | "assumption";
-  domain: "notice" | "excess_and_obsolete";
+  domain: string;
   description: string;
   date: string | null;
   operative: boolean;
@@ -55,13 +46,22 @@ type ReadingDeadline = {
   citations: ReadingFact["citations"];
 };
 
+type ReadingResponse = {
+  disclaimer: string;
+  notes: string[];
+  warnings: string[];
+  operativeStatusUncertain: boolean;
+  facts: ReadingFact[];
+  deadlines?: ReadingDeadline[];
+  impacts: ReadingImpact[];
+};
+
 type DeadlinesResponse = {
   disclaimer: string;
   notes: string[];
   warnings: string[];
   operativeStatusUncertain: boolean;
   deadlines: ReadingDeadline[];
-  assumptions: ReadingFact[];
 };
 
 const box = {
@@ -92,6 +92,70 @@ function impactLine(impact: ReadingImpact): string {
       return unexpected;
     }
   }
+}
+
+function deadlineKindLabel(kind: ReadingDeadline["kind"]): string {
+  switch (kind) {
+    case "fact":
+      return "Contractual fact";
+    case "inference":
+      return "Calculated inference";
+    case "assumption":
+      return "Assumption";
+    default: {
+      const unexpected: never = kind;
+      return unexpected;
+    }
+  }
+}
+
+function NoticeDeadlinesSection({ deadlines }: { deadlines: ReadingDeadline[] }) {
+  const assumptionsById = new Map(
+    deadlines.filter((item) => item.kind === "assumption").map((item) => [item.id, item]),
+  );
+  return (
+    <div data-testid="matter-reading-deadlines-section" style={{ marginTop: 14 }}>
+      <h3 style={{ margin: "0 0 6px", fontSize: 16 }}>Notice deadlines</h3>
+      <p data-testid="matter-reading-deadlines-note" style={{ margin: "0 0 10px", fontSize: 13, color: "#3d4a55" }}>
+        This list is not a reminder, sends no notice, and is not a decision.
+      </p>
+      {deadlines.length === 0 ? (
+        <p data-testid="matter-reading-deadlines-empty">No counted notice deadlines were found in these documents.</p>
+      ) : (
+        <ul>
+          {deadlines.map((deadline) => {
+            const dependentAssumptions = deadline.depends_on
+              .map((id) => assumptionsById.get(id))
+              .filter((item): item is ReadingDeadline => item !== undefined);
+            return (
+              <li key={deadline.id} data-testid="matter-reading-deadline">
+                <strong data-testid="matter-reading-deadline-kind">{deadlineKindLabel(deadline.kind)}</strong>
+                {" · "}
+                <span data-testid="matter-reading-deadline-date">{deadline.date ?? "Date cannot be determined"}</span>
+                {` — ${deadline.description}`}
+                <div data-testid="matter-reading-deadline-basis"><small>{deadline.basis}</small></div>
+                {dependentAssumptions.map((assumption) => (
+                  <div key={assumption.id} data-testid="matter-reading-deadline-depends-on">
+                    <small>Depends on Assumption ({assumption.id}): {assumption.description}</small>
+                  </div>
+                ))}
+                {deadline.citations.map((citation, index) => (
+                  <blockquote key={index} data-testid="matter-reading-deadline-quote">
+                    {citation.quote}
+                    <footer>
+                      {citation.originalFilename}
+                      {citation.section ? ` · Section ${citation.section}` : ""}
+                      {citation.sourceDocumentId ? ` · Source ${citation.sourceDocumentId}` : ""}
+                    </footer>
+                  </blockquote>
+                ))}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 export default function MatterDocumentReading({ matterId }: { matterId: string }) {
@@ -285,6 +349,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 </li>
               ))}
             </ul>
+            <NoticeDeadlinesSection deadlines={reading.deadlines ?? []} />
             <ul>
               {reading.impacts.map((impact) => (
                 <li key={`${impact.domain}-${impact.area}`} data-testid="matter-reading-impact">
@@ -310,42 +375,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
             {deadlinesReading.warnings.map((warning, index) => (
               <p role="alert" key={index} data-testid="matter-reading-warning">{warning}</p>
             ))}
-            {deadlinesReading.deadlines.length === 0 ? (
-              <p data-testid="matter-reading-deadlines-empty">No counted notice deadlines were found in these documents.</p>
-            ) : (
-              <ul>
-                {deadlinesReading.deadlines.map((deadline) => (
-                  <li key={deadline.id} data-testid="matter-reading-deadline">
-                    {readingFactLabel(deadline, deadlinesReading.operativeStatusUncertain)}
-                    {deadline.date ? `${deadline.date} — ` : "Undated rule — "}
-                    {deadline.description}
-                    <div><small>{deadline.basis}</small></div>
-                    {deadline.citations.map((citation, index) => (
-                      <blockquote key={index} data-testid="matter-reading-quote">
-                        {citation.quote}
-                        <footer>{citation.originalFilename}{citation.section ? ` · Section ${citation.section}` : ""}{citation.sourceDocumentId ? ` · Source ${citation.sourceDocumentId}` : ""}</footer>
-                      </blockquote>
-                    ))}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {deadlinesReading.assumptions.length > 0 ? (
-              <ul>
-                {deadlinesReading.assumptions.map((assumption) => (
-                  <li key={assumption.id} data-testid="matter-reading-deadline-assumption">
-                    {readingFactLabel(assumption, deadlinesReading.operativeStatusUncertain)}
-                    {assumption.statement}
-                    {assumption.citations.map((citation, index) => (
-                      <blockquote key={index} data-testid="matter-reading-quote">
-                        {citation.quote}
-                        <footer>{citation.originalFilename}{citation.section ? ` · Section ${citation.section}` : ""}{citation.sourceDocumentId ? ` · Source ${citation.sourceDocumentId}` : ""}</footer>
-                      </blockquote>
-                    ))}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
+            <NoticeDeadlinesSection deadlines={deadlinesReading.deadlines} />
           </div>
         ) : null}
       </div>

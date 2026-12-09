@@ -161,7 +161,6 @@ export function projectReadingFacts(analysis, documents) {
   return analysis.facts.map(fact => ({ ...fact, citations: projectReadingCitations(fact.citations, documents) }));
 }
 
-const NOTICE_DEADLINE_DOMAINS = new Set(["notice", "excess_and_obsolete"]);
 const NON_DEADLINE_WARNING_RE = /^Section [^:]+: (?:Possible walk-away\.|The (?:warranty dollar reserve|forecast volume|dollar value of consigned inventory|dollar late fee) cannot be determined)\b/;
 
 export function projectReadingDeadlineWarnings(warnings) {
@@ -169,9 +168,38 @@ export function projectReadingDeadlineWarnings(warnings) {
 }
 
 export function projectReadingDeadlines(analysis, documents) {
-  return (analysis.calendar ?? [])
-    .filter(entry => entry.operative && NOTICE_DEADLINE_DOMAINS.has(entry.domain))
-    .map(entry => ({
+  const calendarEntries = (analysis.calendar ?? []).filter(entry => entry.operative);
+  const dependedIds = new Set(calendarEntries.flatMap(entry => entry.depends_on ?? []));
+  const assumptionsById = new Map(
+    (analysis.facts ?? [])
+      .filter(fact => fact.operative && fact.kind === "assumption" && (dependedIds.has(fact.id) || fact.domain === "notice"))
+      .map(fact => [
+        fact.id,
+        {
+          id: fact.id,
+          kind: "assumption",
+          domain: fact.domain,
+          description: fact.statement,
+          date: null,
+          operative: fact.operative,
+          basis: "Assumed convention because the cited text does not state how to count this date.",
+          depends_on: Array.isArray(fact.depends_on) ? [...fact.depends_on] : [],
+          citations: projectReadingCitations(fact.citations, documents),
+        },
+      ]),
+  );
+  const emittedAssumptions = new Set();
+  const deadlines = [];
+  for (const entry of calendarEntries) {
+    const dependsOn = Array.isArray(entry.depends_on) ? [...entry.depends_on] : [];
+    for (const id of dependsOn) {
+      const assumption = assumptionsById.get(id);
+      if (assumption && !emittedAssumptions.has(id)) {
+        emittedAssumptions.add(id);
+        deadlines.push(assumption);
+      }
+    }
+    deadlines.push({
       id: entry.id,
       kind: entry.kind,
       domain: entry.domain,
@@ -179,23 +207,14 @@ export function projectReadingDeadlines(analysis, documents) {
       date: entry.date,
       operative: entry.operative,
       basis: entry.basis,
-      depends_on: Array.isArray(entry.depends_on) ? [...entry.depends_on] : [],
+      depends_on: dependsOn,
       citations: projectReadingCitations(entry.citations, documents),
-    }));
-}
-
-export function projectReadingDeadlineAssumptions(analysis, deadlines, documents) {
-  const dependedIds = new Set(deadlines.flatMap(entry => entry.depends_on));
-  return (analysis.facts ?? [])
-    .filter(fact => fact.kind === "assumption" && dependedIds.has(fact.id))
-    .map(fact => ({
-      id: fact.id,
-      kind: fact.kind,
-      domain: fact.domain,
-      statement: fact.statement,
-      operative: fact.operative,
-      citations: projectReadingCitations(fact.citations, documents),
-    }));
+    });
+  }
+  for (const [id, assumption] of assumptionsById) {
+    if (!emittedAssumptions.has(id)) deadlines.push(assumption);
+  }
+  return deadlines;
 }
 
 export function readingFactLabel(fact, uncertain) {

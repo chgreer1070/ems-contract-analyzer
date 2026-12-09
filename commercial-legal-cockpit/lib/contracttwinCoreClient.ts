@@ -87,6 +87,7 @@ export type ContractTwinAnalysis = {
     domain: string;
     statement: string;
     operative: boolean;
+    depends_on?: string[];
     citations: ContractTwinCitation[];
   }>;
   calendar: ContractTwinCalendarEntry[];

@@ -9,7 +9,6 @@ import {
   assertReadable,
   buildMatterReadingRequest,
   parseMatterReadingDocumentIds,
-  projectReadingDeadlineAssumptions,
   projectReadingDeadlineWarnings,
   projectReadingDeadlines,
   readMatterReadingBody,
@@ -116,7 +115,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
     await assertSourcesUnchanged();
     const deadlines = projectReadingDeadlines(analysis, reading.documents);
-    const assumptions = projectReadingDeadlineAssumptions(analysis, deadlines, reading.documents);
     const warnings = projectReadingDeadlineWarnings(analysis.warnings);
     if (!analysis.facts.some((fact) => fact.citations.some((citation) => citation.quote.trim()))) {
       reading.notes.push("The reading did not include a cited sentence. No operative conclusion can be drawn.");
@@ -131,7 +129,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       operativeStatusUncertain: warnings.length > 0 || reading.notes.length > 0 || extractionWarnings.length > 0,
       documents: reading.documents,
       deadlines,
-      assumptions,
     });
   } catch (error) {
     const access = accessErrorResponse(error);

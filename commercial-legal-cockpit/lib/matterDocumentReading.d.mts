@@ -37,21 +37,12 @@ export type ProjectedReadingCitation = ContractTwinCitation & {
 export type ProjectedReadingDeadline = {
   id: string;
   kind: StatementKind;
-  domain: "notice" | "excess_and_obsolete";
+  domain: string;
   description: string;
   date: string | null;
   operative: boolean;
   basis: string;
   depends_on: string[];
-  citations: ProjectedReadingCitation[];
-};
-
-export type ProjectedReadingDeadlineAssumption = {
-  id: string;
-  kind: StatementKind;
-  domain: string;
-  statement: string;
-  operative: boolean;
   citations: ProjectedReadingCitation[];
 };
 
@@ -86,11 +77,6 @@ export function projectReadingDeadlines(
   documents: Array<{ id: string; filename: string; serviceName: string }>,
 ): ProjectedReadingDeadline[];
 export function projectReadingDeadlineWarnings(warnings: string[]): string[];
-export function projectReadingDeadlineAssumptions(
-  analysis: ContractTwinAnalysis,
-  deadlines: ProjectedReadingDeadline[],
-  documents: Array<{ id: string; filename: string; serviceName: string }>,
-): ProjectedReadingDeadlineAssumption[];
 export function readingFactLabel(fact: { kind: string; operative: boolean }, uncertain: boolean): string;
 
 export function projectReadingCitations(
