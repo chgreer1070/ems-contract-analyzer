@@ -77,7 +77,9 @@ function canRead(document: StoredDocument) {
     document.security_scan_status === "CLEAN" &&
     document.integrity_status === "SERVER_VERIFIED" &&
     document.extraction_status === "EXTRACTED" &&
-    (document.extraction_method === "PLAIN_TEXT" || document.extraction_method === "PDF_TEXT")
+    (document.extraction_method === "PLAIN_TEXT" ||
+      document.extraction_method === "PDF_TEXT" ||
+      document.extraction_method === "DOCX_OOXML_EVIDENCE")
   );
 }
 
@@ -244,14 +246,14 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
         </div>
         <h2 style={{ margin: "6px 0 8px", fontSize: 18 }}>Read this matter&apos;s documents</h2>
         <p style={{ margin: "0 0 12px", color: "#3d4a55", fontSize: 14, lineHeight: 1.45 }}>
-          This reads the extracted text of files stored on this matter. It is not an approval, it does not send a notice,
-          and it does not change contract text. The cockpit does not save this as a decision. Negotiated Word files stay
-          evidence and are not read as the agreement.
+          This reads the extracted text of files stored on this matter. Word agreements use accepted wording only.
+          Comments and tracked changes stay off the agreement path. It is not an approval, it does not send a notice,
+          and it does not change contract text. The cockpit does not save this as a decision.
         </p>
         {documents === null && !error ? <p>Loading this matter&apos;s documents.</p> : null}
         {error ? <p data-testid="matter-reading-error">{error}</p> : null}
         {documents && bases.length === 0 ? (
-          <p>This matter has no plain-text or PDF agreement ready to read.</p>
+          <p>This matter has no plain-text, PDF, or Word agreement ready to read.</p>
         ) : null}
         {bases.length > 0 ? (
           <div style={{ display: "grid", gap: 10 }}>
@@ -325,7 +327,8 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
         ) : null}
         {wordFiles.length > 0 ? (
           <p data-testid="word-evidence-note" style={{ fontSize: 13, color: "#3d4a55" }}>
-            Kept as evidence, not read as the agreement: {wordFiles.map((document) => document.filename).join(", ")}.
+            Word sources use accepted wording only; comments and redlines stay off the agreement path:{" "}
+            {wordFiles.map((document) => document.filename).join(", ")}.
           </p>
         ) : null}
         {reading ? (

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { get } from "@vercel/blob";
 import { extractDocument } from "@/lib/documentExtraction";
 import { accessErrorResponse, requireMatterAccess } from "@/lib/access";
-import { ContractTwinRequestError, analyzeAgreementText } from "@/lib/contracttwinCoreClient";
+import { ContractTwinCoreClient, ContractTwinRequestError, analyzeAgreementText } from "@/lib/contracttwinCoreClient";
 import { databaseConfigured, query } from "@/lib/db";
 import { MatterReadingError, assertReadable, projectReadingCitations, projectReadingDeadlines, projectReadingFacts, buildMatterReadingRequest, type MatterReadingDocument } from "@/lib/matterDocumentReading.mjs";
 import { internalErrorResponse } from "@/lib/safeErrors";
@@ -121,12 +121,42 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       const bytes = await new Response(blob.stream).arrayBuffer();
       const sha = createHash("sha256").update(Buffer.from(bytes)).digest("hex");
       if (sha !== document.server_sha256?.toLowerCase()) throw new MatterReadingError("The source file no longer matches its verified hash.", 409);
-      const extracted = await extractDocument(bytes, document.mime_type);
-      if (extracted.method !== document.extraction_method || extracted.canonicalText === undefined) throw new MatterReadingError("Canonical agreement text is unavailable.", 409);
-      totalCharacters += extracted.canonicalText.length;
+      let operativeText: string;
+      if (document.extraction_method === "DOCX_OOXML_EVIDENCE") {
+        const packageCheck = await extractDocument(bytes, document.mime_type);
+        if (
+          packageCheck.method !== "DOCX_OOXML_EVIDENCE" ||
+          !packageCheck.docxEvidence ||
+          packageCheck.docxEvidence.analysisEligible !== true
+        ) {
+          throw new MatterReadingError(
+            `${document.filename} is unsupported, corrupted, or ambiguous and cannot be read as the agreement.`,
+            409,
+          );
+        }
+        const extracted = await ContractTwinCoreClient.extractDocumentText(
+          config.serviceUrl,
+          { filename: document.filename, bytes, mimeType: document.mime_type },
+          { apiKey: config.apiKey },
+        );
+        operativeText = extracted.text;
+        if (extracted.revisions.length > 0 || extracted.annotations.length > 0) {
+          extractionWarnings.push(
+            `${document.filename}: Comments and tracked changes stay off the operative agreement path.`,
+          );
+        }
+        extractionWarnings.push(...extracted.warnings.map((warning) => `${document.filename}: ${warning}`));
+      } else {
+        const extracted = await extractDocument(bytes, document.mime_type);
+        if (extracted.method !== document.extraction_method || extracted.canonicalText === undefined) {
+          throw new MatterReadingError("Canonical agreement text is unavailable.", 409);
+        }
+        operativeText = extracted.canonicalText;
+        extractionWarnings.push(...extracted.warnings.map((warning) => `${document.filename}: ${warning}`));
+      }
+      totalCharacters += operativeText.length;
       if (totalCharacters > 1_500_000) throw new MatterReadingError("The extracted text is too large to read in one request.", 413);
-      chunksByDocumentId.set(document.id, [extracted.canonicalText]);
-      extractionWarnings.push(...extracted.warnings.map(warning => `${document.filename}: ${warning}`));
+      chunksByDocumentId.set(document.id, [operativeText]);
     }
     const reading = buildMatterReadingRequest({
       documents: stored.rows.map(toReadingDocument),

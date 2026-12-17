@@ -111,6 +111,67 @@ export class ContractTwinRequestError extends Error {
   }
 }
 
+export type ContractTwinDocumentExtraction = {
+  filename: string;
+  text: string;
+  revisions: Array<{ kind: "insertion" | "deletion"; text: string; location: string }>;
+  annotations: Array<{ kind: "comment"; text: string; author: string | null; location: string; operative: false }>;
+  warnings: string[];
+};
+
+/** Thin helpers for the separate Python reading service. Not on the legal-reliance path. */
+export class ContractTwinCoreClient {
+  static async extractDocumentText(
+    serviceUrl: string,
+    file: { filename: string; bytes: ArrayBuffer | Uint8Array; mimeType: string },
+    options: { apiKey: string; fetchImpl?: typeof fetch },
+  ): Promise<ContractTwinDocumentExtraction> {
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const form = new FormData();
+    const blob = new Blob([file.bytes as BlobPart], { type: file.mimeType });
+    form.append("file", blob, file.filename);
+    const response = await fetchImpl(new URL("/v1/documents/extract", serviceUrl), {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "x-api-key": options.apiKey,
+      },
+      body: form,
+    });
+    if (!response.ok) {
+      throw new ContractTwinRequestError(await readServiceError(response), response.status);
+    }
+    const body = (await response.json()) as ContractTwinDocumentExtraction;
+    if (typeof body.text !== "string" || !body.text.trim()) {
+      throw new ContractTwinRequestError("The Word file produced no operative agreement text.", 400);
+    }
+    if (body.text.includes("CONTRACTTWIN_DOCX_EVIDENCE_V1")) {
+      throw new ContractTwinRequestError("Word evidence projections cannot be used as agreement text.", 400);
+    }
+    return body;
+  }
+
+  static async analyzeAgreementText(
+    serviceUrl: string,
+    body: ContractTwinAgreementRequest,
+    options: { apiKey: string; fetchImpl?: typeof fetch },
+  ): Promise<ContractTwinAnalysis> {
+    return analyzeAgreementText(serviceUrl, body, options);
+  }
+}
+
+async function readServiceError(response: Response): Promise<string> {
+  const detail = await response.text();
+  let message = `ContractTwin reading service returned ${response.status}: ${detail}`;
+  try {
+    const parsed = JSON.parse(detail) as { detail?: unknown };
+    if (typeof parsed.detail === "string" && parsed.detail.trim()) message = parsed.detail;
+  } catch {
+    // The service sometimes returns plain text. Keep that text in the message above.
+  }
+  return message;
+}
+
 export async function analyzeAgreementText(
   serviceUrl: string,
   body: ContractTwinAgreementRequest,
@@ -127,15 +188,7 @@ export async function analyzeAgreementText(
     body: JSON.stringify(body),
   });
   if (!response.ok) {
-    const detail = await response.text();
-    let message = `ContractTwin reading service returned ${response.status}: ${detail}`;
-    try {
-      const parsed = JSON.parse(detail) as { detail?: unknown };
-      if (typeof parsed.detail === "string" && parsed.detail.trim()) message = parsed.detail;
-    } catch {
-      // The service sometimes returns plain text. Keep that text in the message above.
-    }
-    throw new ContractTwinRequestError(message, response.status);
+    throw new ContractTwinRequestError(await readServiceError(response), response.status);
   }
   return (await response.json()) as ContractTwinAnalysis;
 }

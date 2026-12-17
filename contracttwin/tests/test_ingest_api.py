@@ -88,6 +88,7 @@ def test_health_and_unsupported_file() -> None:
     assert schema.status_code == 200
     assert "/v1/agreements" in schema.json()["paths"]
     assert "/v1/agreements/files" in schema.json()["paths"]
+    assert "/v1/documents/extract" in schema.json()["paths"]
     try:
         extract_upload("notes.xlsx", b"not a workbook")
     except IngestError as exc:
@@ -96,6 +97,37 @@ def test_health_and_unsupported_file() -> None:
         raise AssertionError("An unsupported file should be refused.")
     empty = client.post("/v1/agreements", json={"base": {"name": "Empty", "role": "base", "text": "   "}})
     assert empty.status_code == 400
+
+
+def test_extract_endpoint_keeps_comments_and_redlines_off_operative_text() -> None:
+    payload = _docx_bytes(
+        "1.1 Payment. Customer shall pay each undisputed invoice within thirty (30) days after the invoice date.\n"
+    )
+    response = client.post(
+        "/v1/documents/extract",
+        files=[
+            (
+                "file",
+                (
+                    "clean-msa.docx",
+                    payload,
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ),
+            )
+        ],
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert "thirty (30) days" in body["text"]
+    assert body["revisions"] == []
+    assert body["annotations"] == []
+
+    refused = client.post(
+        "/v1/documents/extract",
+        files=[("file", ("corrupt.docx", b"not-a-word-file", "application/octet-stream"))],
+    )
+    assert refused.status_code == 400
+    assert "Word file" in refused.json()["detail"] or "not" in refused.json()["detail"].lower()
 
 
 def test_same_text_returns_the_same_id() -> None:

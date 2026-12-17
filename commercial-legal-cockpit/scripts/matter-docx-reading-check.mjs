@@ -1,0 +1,256 @@
+/**
+ * Synthetic-only Word reading checks for matter documents.
+ * Covers: clean accepted DOCX, comments+redlines off the agreement path, fail-closed.
+ */
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import ts from "typescript";
+import { comment, fixture, p, replacement, revision, story, text } from "../validation/docx/fixtures.mjs";
+import * as helpers from "../lib/matterDocumentReading.mjs";
+import { createTypeScriptLoader } from "./ts-test-loader.mjs";
+
+const require = createRequire(import.meta.url);
+const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const baseId = "00000000-0000-4000-8000-0000000000d1";
+const realLoad = createTypeScriptLoader();
+
+function load(path, mocks) {
+  const code = ts.transpileModule(readFileSync(path, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const module = { exports: {} };
+  new Function("require", "module", "exports", code)(
+    (name) => (name in mocks ? mocks[name] : require(name)),
+    module,
+    module.exports,
+  );
+  return module.exports;
+}
+
+const { extractDocx } = realLoad("lib/docxExtraction.ts");
+const { extractDocument } = realLoad("lib/documentExtraction.ts");
+
+const pythonBin = (() => {
+  try {
+    execFileSync("python", ["-V"], { stdio: "ignore" });
+    return "python";
+  } catch {
+    return "python3";
+  }
+})();
+
+function pythonExtract(filename, bytes) {
+  const raw = execFileSync(
+    pythonBin,
+    [
+      "-c",
+      `import json,sys
+from contracttwin.ingest import extract_upload, IngestError
+try:
+    extracted = extract_upload(sys.argv[1], sys.stdin.buffer.read())
+except IngestError as exc:
+    print("REFUSAL:" + str(exc))
+else:
+    print(json.dumps({
+        "text": extracted.text,
+        "revisions": [item.model_dump() for item in extracted.revisions],
+        "annotations": [item.model_dump() for item in extracted.annotations],
+        "warnings": extracted.warnings,
+    }))`,
+      filename,
+    ],
+    { input: Buffer.from(bytes), encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+  );
+  if (raw.startsWith("REFUSAL:")) return { ok: false, error: raw.slice("REFUSAL:".length).trim() };
+  return { ok: true, body: JSON.parse(raw) };
+}
+
+class ContractTwinRequestError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.name = "ContractTwinRequestError";
+    this.status = status;
+  }
+}
+
+const store = new Map();
+const blobs = new Map();
+let serviceCalls = 0;
+
+const { POST } = load("app/api/matters/[id]/reading/route.ts", {
+  "@/lib/access": { accessErrorResponse: () => null, requireMatterAccess: async () => {} },
+  "@/lib/db": {
+    databaseConfigured: () => true,
+    query: async (_sql, [_matter, ids]) => ({
+      rows: structuredClone([...store.values()].filter((document) => ids.includes(document.id))),
+    }),
+  },
+  "@/lib/matterDocumentReading.mjs": helpers,
+  "@/lib/documentExtraction": { extractDocument },
+  "@/lib/safeErrors": {
+    internalErrorResponse: (error) => {
+      throw error;
+    },
+  },
+  "@vercel/blob": {
+    get: async (path) => ({
+      statusCode: 200,
+      stream: new Response(blobs.get(path)).body,
+    }),
+  },
+  "@/lib/contracttwinCoreClient": {
+    ContractTwinRequestError,
+    ContractTwinCoreClient: {
+      extractDocumentText: async (_url, file) => {
+        const result = pythonExtract(file.filename, file.bytes);
+        if (!result.ok) throw new ContractTwinRequestError(result.error, 400);
+        return { filename: file.filename, ...result.body };
+      },
+    },
+    analyzeAgreementText: async (_url, body) => {
+      serviceCalls += 1;
+      const raw = execFileSync(
+        pythonBin,
+        [
+          "-c",
+          `import json,sys
+from contracttwin.models import AgreementInput
+from contracttwin.pipeline import AnalysisRequest,analyze
+x=AgreementInput.model_validate(json.load(sys.stdin))
+try:
+    r=analyze(AnalysisRequest(base_name=x.base.name,base_text=x.base.text,base_filename=x.base.filename,amendments=[(a.name,a.text,a.effective_date) for a in x.amendments],amendment_filenames=[a.filename for a in x.amendments]))
+except ValueError as exc:
+    print('REFUSAL:' + str(exc))
+else:
+    print(r.model_dump_json())`,
+        ],
+        { input: JSON.stringify(body), encoding: "utf8" },
+      );
+      if (raw.startsWith("REFUSAL:")) throw new ContractTwinRequestError(raw.slice("REFUSAL:".length).trim(), 400);
+      return JSON.parse(raw);
+    },
+  },
+});
+
+process.env.CONTRACTTWIN_CORE_URL = "http://unused.test";
+process.env.CONTRACTTWIN_API_KEY = "synthetic-test";
+
+function putDocx(filename, bytes, extras = {}) {
+  const buffer = Buffer.from(bytes);
+  const hash = createHash("sha256").update(buffer).digest("hex");
+  const row = {
+    id: baseId,
+    filename,
+    document_type: "MSA",
+    extraction_method: "DOCX_OOXML_EVIDENCE",
+    extraction_status: "EXTRACTED",
+    integrity_status: "SERVER_VERIFIED",
+    security_scan_status: "CLEAN",
+    deletion_status: "ACTIVE",
+    source_status: "EXECUTED",
+    blob_pathname: baseId,
+    mime_type: DOCX_MIME,
+    server_sha256: hash,
+    ...extras,
+  };
+  store.clear();
+  blobs.clear();
+  store.set(baseId, row);
+  blobs.set(baseId, buffer);
+  return row;
+}
+
+async function readMatter() {
+  const response = await POST(
+    new Request("http://local/reading", {
+      method: "POST",
+      body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }),
+    }),
+    { params: Promise.resolve({ id: "synthetic-docx-matter" }) },
+  );
+  return { status: response.status, body: await response.json() };
+}
+
+// (1) Accepted clean DOCX agreement
+const cleanBytes = await fixture({
+  body: p(text("1.1 Payment. Customer shall pay each undisputed invoice within thirty (30) days after the invoice date.")),
+});
+const cleanPackage = extractDocx(cleanBytes);
+assert.equal(cleanPackage.evidence.analysisEligible, true);
+const cleanPython = pythonExtract("clean-msa.docx", cleanBytes);
+assert.equal(cleanPython.ok, true);
+assert.match(cleanPython.body.text, /thirty \(30\) days/);
+putDocx("clean-msa.docx", cleanBytes);
+serviceCalls = 0;
+let result = await readMatter();
+assert.equal(result.status, 200, JSON.stringify(result.body));
+assert.equal(result.body.relianceRecord, false);
+assert.equal(result.body.approval, false);
+assert.equal(serviceCalls, 1);
+assert.ok(result.body.facts.some((fact) => /30|thirty/i.test(fact.statement) || fact.citations.some((c) => /thirty \(30\)/.test(c.quote))));
+assert.match(result.body.notes.join("\n"), /Comments and tracked changes stay off the operative agreement path/);
+console.log("PASS clean accepted DOCX reads through the matter path");
+
+// (2) Comments and tracked changes stay off the agreement path
+const negotiatedBody =
+  p(text("1. Pricing")) +
+  replacement +
+  p(
+    text("1.2 Scope. The services cover assemblies.") +
+      '<w:commentRangeStart w:id="0"/>' +
+      text(" Extra accepted words.") +
+      '<w:commentRangeEnd w:id="0"/>' +
+      '<w:r><w:commentReference w:id="0"/></w:r>',
+  );
+const negotiatedBytes = await fixture({
+  body: negotiatedBody,
+  parts: {
+    "word/comments.xml": {
+      kind: "comments",
+      xml: story("comments", comment("0", "COMMENT_LEAK_MARKER not contract text.")),
+    },
+  },
+});
+const negotiatedPackage = extractDocx(negotiatedBytes);
+assert.equal(negotiatedPackage.evidence.analysisEligible, true, JSON.stringify(negotiatedPackage.evidence.issues));
+const negotiatedPython = pythonExtract("negotiated-msa.docx", negotiatedBytes);
+assert.equal(negotiatedPython.ok, true);
+assert.match(negotiatedPython.body.text, /60 days/);
+assert.doesNotMatch(negotiatedPython.body.text, /30 days/);
+assert.doesNotMatch(negotiatedPython.body.text, /COMMENT_LEAK_MARKER/);
+assert.ok(negotiatedPython.body.revisions.some((item) => item.kind === "deletion" && item.text.includes("30")));
+assert.ok(negotiatedPython.body.annotations.some((item) => item.kind === "comment" && item.text.includes("COMMENT_LEAK_MARKER") && item.operative === false));
+putDocx("negotiated-msa.docx", negotiatedBytes);
+result = await readMatter();
+assert.equal(result.status, 200, JSON.stringify(result.body));
+const quoted = result.body.facts.flatMap((fact) => fact.citations.map((citation) => citation.quote)).join("\n");
+assert.doesNotMatch(quoted, /COMMENT_LEAK_MARKER/);
+assert.doesNotMatch(result.body.notes.concat(result.body.warnings).join("\n"), /COMMENT_LEAK_MARKER/);
+assert.match(result.body.notes.concat(result.body.warnings).join("\n"), /Comments and tracked changes stay off the operative agreement path/);
+console.log("PASS comments and redlines stay off the operative agreement path");
+
+// (3) Fail-closed on unsupported / ambiguous DOCX
+const ambiguousBytes = await fixture({
+  body: p(revision("ins", "8", "Synthetic A", "One clause") + revision("ins", "8", "Synthetic B", "Another clause")),
+});
+const ambiguousPackage = extractDocx(ambiguousBytes);
+assert.equal(ambiguousPackage.evidence.analysisEligible, false);
+putDocx("ambiguous-msa.docx", ambiguousBytes);
+result = await readMatter();
+assert.equal(result.status, 409);
+assert.equal(result.body.ok, false);
+assert.match(result.body.error, /unsupported, corrupted, or ambiguous/i);
+console.log("PASS fail-closed ambiguous DOCX");
+
+const corruptPython = pythonExtract("corrupt.docx", Buffer.from("not-a-zip"));
+assert.equal(corruptPython.ok, false);
+putDocx("corrupt.docx", Buffer.from("PK\x03\x04not-a-real-docx"));
+result = await readMatter();
+assert.equal(result.status, 409);
+assert.equal(result.body.ok, false);
+console.log("PASS fail-closed corrupted DOCX");
+
+console.log("Matter DOCX reading checks passed.");

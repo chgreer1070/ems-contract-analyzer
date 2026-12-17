@@ -44,7 +44,14 @@ const { POST } = load('app/api/matters/[id]/reading/route.ts', {
   '@/lib/documentExtraction': { extractDocument },
   '@/lib/safeErrors': { internalErrorResponse: error => { throw error; } },
   '@vercel/blob': { get: async path => ({ statusCode: 200, stream: new Response(texts[path] + (tamper ? 'tampered' : '')).body }) },
-  '@/lib/contracttwinCoreClient': { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => {
+  '@/lib/contracttwinCoreClient': {
+    ContractTwinRequestError,
+    ContractTwinCoreClient: {
+      extractDocumentText: async () => {
+        throw new ContractTwinRequestError('Word extract is covered by matter-docx-reading-check.', 400);
+      },
+    },
+    analyzeAgreementText: async (_url, body) => {
     sent = body; serviceCalls++;
     if (changeDuringAnalysis) documents[0].security_scan_status = "QUARANTINED";
     const raw = execFileSync('python', ['-c', `import json,sys

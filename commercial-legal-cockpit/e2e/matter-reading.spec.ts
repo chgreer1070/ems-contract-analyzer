@@ -16,7 +16,7 @@ const matterId = "00000000-0000-4000-8000-000000000010";
 const baseId = "00000000-0000-4000-8000-0000000000a1";
 const wordId = "00000000-0000-4000-8000-0000000000a2";
 
-test("a matter reads its own text and leaves Word files as evidence", async ({ page }) => {
+test("a matter reads its own text and keeps Word comments off the agreement path", async ({ page }) => {
   await page.route(`**/api/matters/${matterId}/documents`, (route) =>
     route.fulfill({
       json: {
@@ -91,6 +91,7 @@ test("a matter reads its own text and leaves Word files as evidence", async ({ p
   await expect(page.getByTestId("matter-document-reading")).toContainText("not an approval");
   await expect(page.getByTestId("matter-document-reading")).toContainText("does not save this as a decision");
   await expect(page.getByTestId("word-evidence-note")).toContainText("redline.docx");
+  await expect(page.getByTestId("word-evidence-note")).toContainText("comments and redlines stay off the agreement path");
   await page.getByTestId("reading-base").selectOption(baseId);
   await page.getByTestId("read-documents").click();
   await expect(page.getByTestId("matter-reading-disclaimer")).toContainText("not a legal conclusion");
@@ -101,6 +102,75 @@ test("a matter reads its own text and leaves Word files as evidence", async ({ p
   await expect(page.getByTestId("matter-reading-fact")).toContainText("Contractual fact — current in this conditional reading; operative status requires review");
   await expect(page.getByTestId("matter-reading-fact")).not.toContainText("In force");
   await expect(page.getByTestId("matter-reading-impact")).not.toContainText("USD");
+});
+
+test("a matter can read an accepted Word agreement", async ({ page }) => {
+  const wordBaseId = "00000000-0000-4000-8000-0000000000d1";
+  await page.route(`**/api/matters/${matterId}/documents`, (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        mode: "database",
+        documents: [
+          {
+            id: wordBaseId,
+            filename: "harborline-msa.docx",
+            document_type: "MSA",
+            extraction_method: "DOCX_OOXML_EVIDENCE",
+            extraction_status: "EXTRACTED",
+            integrity_status: "SERVER_VERIFIED",
+            security_scan_status: "CLEAN",
+            deletion_status: "ACTIVE",
+            source_status: "EXECUTED",
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(`**/api/matters/${matterId}/reading`, async (route) => {
+    const body = route.request().postDataJSON() as { baseDocumentId?: string; amendmentDocumentIds?: string[] };
+    expect(body.baseDocumentId).toBe(wordBaseId);
+    expect(body.amendmentDocumentIds).toEqual([]);
+    await route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        disclaimer: "This is a reading aid. It is not a legal conclusion.",
+        notes: ["harborline-msa.docx: Comments and tracked changes stay off the operative agreement path."],
+        warnings: [],
+        operativeStatusUncertain: true,
+        facts: [
+          {
+            id: "fact-docx-1",
+            kind: "fact",
+            statement: "The payment term is 30 days.",
+            operative: true,
+            citations: [
+              {
+                quote: "Customer shall pay each undisputed invoice within thirty (30) days after the invoice date.",
+                originalFilename: "harborline-msa.docx",
+                section: "1.1",
+                sourceDocumentId: wordBaseId,
+              },
+            ],
+          },
+        ],
+        impacts: [],
+      },
+    });
+  });
+
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.goto(`/matters/${matterId}`);
+  await expect(page.getByTestId("matter-document-reading")).toContainText("Word agreements use accepted wording only");
+  await page.getByTestId("reading-base").selectOption(wordBaseId);
+  await page.getByTestId("read-documents").click();
+  await expect(page.getByTestId("matter-reading-fact")).toContainText("The payment term is 30 days.");
+  await expect(page.getByTestId("matter-reading-quote")).toContainText("thirty (30) days");
+  await expect(page.getByTestId("matter-reading-note")).toContainText("Comments and tracked changes stay off the operative agreement path");
+  await page.getByTestId("matter-document-reading").screenshot({ path: "test-results/docx-matter-reading.png" });
+  await page.screenshot({ path: "test-results/docx-matter-reading-full.png", fullPage: true });
 });
 
 test("amendments are sent in selection order without a user-confirmed chronology", async ({ page }) => {

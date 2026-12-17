@@ -59,13 +59,21 @@ const pdf = request(
 assert.equal(pdf.base.text, "Page one.\n\nPage two.");
 assert.match(pdf.notes[0], /does not prove layout, tables, or signatures/);
 
+const word = request(
+  [ready({ extractionMethod: "DOCX_OOXML_EVIDENCE", filename: "accepted.docx" })],
+  [[ready().id, ["1.1 Payment. Customer shall pay within thirty (30) days."]]],
+  ready().id,
+);
+assert.equal(word.base.text, "1.1 Payment. Customer shall pay within thirty (30) days.");
+assert.match(word.notes.join("\n"), /Comments and tracked changes stay off the operative agreement path/);
+
 assert.throws(
   () => request(
     [ready({ extractionMethod: "DOCX_OOXML_EVIDENCE", filename: "redline.docx" })],
-    [[ready().id, ["ignored"]]],
+    [[ready().id, ["CONTRACTTWIN_DOCX_EVIDENCE_V1\n{}"]]],
     ready().id,
   ),
-  (error) => error instanceof MatterReadingError && /stay evidence/.test(error.message) && error.status === 409,
+  (error) => error instanceof MatterReadingError && /Word evidence was found/.test(error.message) && error.status === 409,
 );
 
 assert.throws(
@@ -117,6 +125,8 @@ for (const source of [route, deadlinesRoute]) {
   assert.doesNotMatch(source, /insert into|update\s+documents|delete\s+from|analysis_runs|decision_requests|LEGAL_RELIANCE_ENABLED/i);
   assert.doesNotMatch(source, /amendmentOrderConfirmed/);
 }
+assert.match(route, /ContractTwinCoreClient\.extractDocumentText/);
+assert.match(route, /DOCX_OOXML_EVIDENCE/);
 assert.doesNotMatch(deadlinesRoute, /\bamount\b|\bimpacts\b|\bexposure\b/);
 for (const source of [deadlinesRoute, helperSource, panel]) {
   assert.doesNotMatch(source, /\bnew Date\b|\bDate\.parse\b|\bDate\.UTC\b|\bsetDate\b|\b86_?400_?000\b/);
@@ -126,7 +136,8 @@ assert.match(page, /MatterDocumentReading/);
 assert.doesNotMatch(page, /contracttwinCoreClient/);
 assert.match(panel, /not an approval/);
 assert.match(panel, /does not save this as a decision/);
-assert.match(panel, /Kept as evidence, not read as the agreement/);
+assert.match(panel, /DOCX_OOXML_EVIDENCE/);
+assert.match(panel, /comments and redlines stay off the agreement path/i);
 assert.match(panel, /effective date written in each amendment/);
 assert.match(panel, /order is ambiguous/);
 assert.match(panel, /<h3[^>]*>Notice deadlines<\/h3>/);

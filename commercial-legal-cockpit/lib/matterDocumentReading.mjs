@@ -57,7 +57,8 @@ export function assertReadable(document) {
     case "PDF_TEXT":
       return;
     case "DOCX_OOXML_EVIDENCE":
-      fail(`${document.filename} is a negotiated Word file. Comments, revisions, headers, and proposed wording stay evidence and are not read as the agreement.`);
+      // Operative text comes from ContractTwin's docx_reader (accepted wording only).
+      // Evidence projections and comment/redline bodies must never be used as the agreement.
       return;
     case "EXTERNAL_LAYOUT_REQUIRED":
       fail(`${document.filename} needs a layout review before it can be read.`);
@@ -124,6 +125,9 @@ export function buildMatterReadingRequest({ documents, chunksByDocumentId, baseD
     const text = textFromChunks(document, chunksByDocumentId.get(document.id) ?? []);
     if (document.extractionMethod === "PDF_TEXT") {
       notes.push(`${document.filename} uses the extracted text layer. This reading does not prove layout, tables, or signatures.`);
+    }
+    if (document.extractionMethod === "DOCX_OOXML_EVIDENCE") {
+      notes.push(`${document.filename}: Comments and tracked changes stay off the operative agreement path.`);
     }
     noteForSourceStatus(document, notes);
     return { name: `source-${document.id}`, filename: document.filename, role, text };
