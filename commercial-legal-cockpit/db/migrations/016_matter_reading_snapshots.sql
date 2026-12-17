@@ -56,7 +56,8 @@ begin
     'matterId', lower(new.matter_id::text),
     'relianceRecord', false
   );
-  expected_hash := encode(public.digest(convert_to(public.canonical_jsonb_text(bound), 'UTF8'), 'sha256'), 'hex');
+  -- Unqualified digest()/canonical_jsonb_text() resolve via search_path (public, extensions).
+  expected_hash := encode(digest(convert_to(canonical_jsonb_text(bound), 'UTF8'), 'sha256'), 'hex');
   if lower(new.snapshot_hash) is distinct from expected_hash then
     raise exception 'Matter reading snapshot hash does not match its bound payload';
   end if;

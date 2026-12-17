@@ -1,7 +1,7 @@
 {
   "version": 3,
   "postgresMajor": 17,
-  "schemaDefinitionSha256": "300650d8a0b3efdeb99b685b06c6f9c4c22433e031a46d1145c3005152330e24",
+  "schemaDefinitionSha256": "896fc76de3cf7ee2891f744222883104b513b6927e56b07e4e0cf7ccd66707b9",
   "columns": [
     { "table": "agreement_versions", "name": "authoritative_economics_run_id", "type": "uuid", "nullable": true },
     { "table": "agreement_versions", "name": "authoritative_economics_selected_by", "type": "text", "nullable": true },

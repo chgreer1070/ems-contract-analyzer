@@ -6,6 +6,7 @@ import { ContractTwinRequestError, analyzeAgreementText } from "@/lib/contracttw
 import { databaseConfigured, query } from "@/lib/db";
 import { extractMatterDocxOperativeText } from "@/lib/matterDocxOperativeText";
 import { MatterReadingError, assertReadable, projectReadingCitations, projectReadingDeadlines, projectReadingFacts, buildMatterReadingRequest, type MatterReadingDocument } from "@/lib/matterDocumentReading.mjs";
+import { MatterReadingSnapshots } from "@/lib/matterReadingSnapshots";
 import { internalErrorResponse } from "@/lib/safeErrors";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -171,6 +172,19 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       if (!document?.server_sha256) throw new MatterReadingError("A selected document is missing its verified hash.", 409);
       return { documentId, serverSha256: document.server_sha256.toLowerCase() };
     });
+    const calendar = analysis.calendar.map((entry) => ({
+      ...entry,
+      citations: projectReadingCitations(entry.citations, reading.documents),
+    }));
+    const exposure = analysis.exposure;
+    const readingBindingToken = MatterReadingSnapshots.signReadingBinding(id, {
+      analysisId: analysis.analysis_id,
+      engineVersion: analysis.engine_version,
+      documentShas,
+      facts,
+      calendar,
+      exposure,
+    });
     return Response.json({
       ok: true,
       relianceRecord: false,
@@ -178,6 +192,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       analysisId: analysis.analysis_id,
       engineVersion: analysis.engine_version,
       documentShas,
+      readingBindingToken,
       disclaimer: analysis.disclaimer,
       notes: [...reading.notes, ...extractionWarnings],
       warnings: analysis.warnings,
@@ -185,11 +200,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       documents: reading.documents,
       facts,
       deadlines,
-      calendar: analysis.calendar.map((entry) => ({
-        ...entry,
-        citations: projectReadingCitations(entry.citations, reading.documents),
-      })),
-      exposure: analysis.exposure,
+      calendar,
+      exposure,
       impacts: analysis.exposure.domains.flatMap((domain) =>
         domain.impacts.map((impact) => ({
           domain: domain.domain,
