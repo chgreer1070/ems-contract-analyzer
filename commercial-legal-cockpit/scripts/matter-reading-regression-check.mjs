@@ -235,3 +235,96 @@ console.log('PASS actual PDF decoder: two long pages, 130 unique numbered clause
 fixture(); changeDuringAnalysis=true;
 assert.equal((await read()).status,409,'A source quarantined while analysis runs must not publish a reading');
 changeDuringAnalysis=false;
+
+const { POST: postDeadlines } = load('app/api/matters/[id]/reading/deadlines/route.ts', {
+  '@/lib/access': { accessErrorResponse: () => null, requireMatterAccess: async () => {} },
+  '@/lib/db': { databaseConfigured: () => true, query: async (_sql, [_matter, ids]) => ({ rows: structuredClone(documents.filter(d => ids.includes(d.id))) }) },
+  '@/lib/matterDocumentReading.mjs': helpers,
+  '@/lib/documentExtraction': { extractDocument },
+  '@/lib/safeErrors': { internalErrorResponse: error => { throw error; } },
+  '@vercel/blob': { get: async path => ({ statusCode: 200, stream: new Response(texts[path] + (tamper ? 'tampered' : '')).body }) },
+  '@/lib/contracttwinCoreClient': { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => {
+    const raw = execFileSync('python', ['-c', `import json,sys
+from contracttwin.models import AgreementInput
+from contracttwin.pipeline import AnalysisRequest,analyze
+x=AgreementInput.model_validate(json.load(sys.stdin))
+r=analyze(AnalysisRequest(base_name=x.base.name,base_text=x.base.text,base_filename=x.base.filename,amendments=[(a.name,a.text,a.effective_date) for a in x.amendments],amendment_filenames=[a.filename for a in x.amendments]))
+print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8' });
+    return JSON.parse(raw);
+  } },
+});
+fixture();
+texts[baseId] = readFileSync('../contracttwin/tests/fixtures/harborline_msa.txt', 'utf8');
+texts[aId] = readFileSync('../contracttwin/tests/fixtures/harborline_amendment_1.txt', 'utf8');
+documents[0].filename = 'harborline_msa.txt';
+documents[0].server_sha256 = hash(texts[baseId]);
+documents[1].filename = 'harborline_amendment_1.txt';
+documents[1].server_sha256 = hash(texts[aId]);
+const deadlinesRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [aId] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+assert.equal(deadlinesRes.status, 200);
+const deadlinesBody = await deadlinesRes.json();
+assert.equal(deadlinesBody.ok, true);
+assert.equal(deadlinesBody.relianceRecord, false);
+assert.equal(deadlinesBody.approval, false);
+assert.equal(deadlinesBody.operativeStatusUncertain, false);
+assert.deepEqual(deadlinesBody.warnings, []);
+assert.equal('impacts' in deadlinesBody, false);
+assert.deepEqual(deadlinesBody.deadlines.map(d => [d.date, d.kind, d.domain]), [
+  ['2024-01-15', 'fact', 'general'],
+  ['2027-01-14', 'fact', 'general'],
+  ['2025-03-01', 'fact', 'general'],
+  ['2025-01-15', 'inference', 'pricing'],
+  ['2024-11-16', 'inference', 'notice'],
+  ['2026-01-15', 'inference', 'pricing'],
+  ['2025-11-16', 'inference', 'notice'],
+  [null, 'fact', 'excess_and_obsolete'],
+  ['2025-07-14', 'inference', 'excess_and_obsolete'],
+]);
+assert.doesNotMatch(JSON.stringify(deadlinesBody.deadlines), /2025-07-21/);
+const priceNotices = deadlinesBody.deadlines.filter(d => d.domain === 'notice');
+assert.deepEqual(priceNotices.map(d => d.date), ['2024-11-16', '2025-11-16']);
+assert.ok(priceNotices.every(d => new Set(d.citations.map(c => c.quote)).size >= 2));
+assert.ok(deadlinesBody.deadlines.every(d => !('amount' in d) && !('currency' in d)));
+
+// AC3(a) live Python: Harborline base only -> E&O rule only, no E&O date
+const baseOnlyRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+const baseOnlyBody = await baseOnlyRes.json();
+const baseOnlyEo = baseOnlyBody.deadlines.filter(d => d.domain === 'excess_and_obsolete');
+assert.equal(baseOnlyEo.length, 1);
+assert.equal(baseOnlyEo[0].date, null);
+assert.match(baseOnlyEo[0].description, /15 business days.*cannot be determined/);
+
+// AC3(b) live Python: missing business-day meaning -> undated with reason
+texts[baseId] = '1. Notices\n\n1.1 E&O Notice. Customer shall give written notice of claimed Excess and Obsolete inventory no later than ten (10) business days after June 30, 2025.\n';
+documents[0].filename = 'missing-business-day.txt';
+documents[0].server_sha256 = hash(texts[baseId]);
+const noBizRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+const noBizBody = await noBizRes.json();
+assert.ok(noBizBody.deadlines.every(d => d.date === null));
+assert.ok(noBizBody.deadlines.some(d => /business-day meaning is missing.*cannot be determined/.test(d.description)));
+
+// AC5 live Python: February 29 effective date -> Assumption item + 2024-12-30 and 2025-02-28 naming it
+texts[baseId] = 'LEAP AGREEMENT\n\nThis Leap Agreement is entered into as of February 29, 2024 (the "Effective Date"), by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\nThe initial term begins on the Effective Date and continues until March 1, 2025.\n\n1. Pricing\n\n1.1 Price Notice. Manufacturer shall give written notice at least sixty (60) days before each anniversary of the Effective Date before an annual price adjustment may take effect.\n';
+documents[0].filename = 'leap-msa.txt';
+documents[0].server_sha256 = hash(texts[baseId]);
+const leapRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+const leapBody = await leapRes.json();
+const leapAssumption = leapBody.deadlines.find(d => d.kind === 'assumption');
+assert.ok(leapAssumption);
+assert.match(leapAssumption.citations[0].quote, /February 29, 2024 \(the "Effective Date"\)/);
+for (const iso of ['2024-12-30', '2025-02-28']) {
+  const row = leapBody.deadlines.find(d => d.date === iso);
+  assert.ok(row && row.depends_on.includes(leapAssumption.id));
+}
+
+// Cedarline live Python: no termination/EOL/notice_days dates or dollar amounts
+texts[baseId] = readFileSync('../contracttwin/tests/fixtures/cedarline_terms.txt', 'utf8');
+documents[0].filename = 'cedarline_terms.txt';
+documents[0].server_sha256 = hash(texts[baseId]);
+const cedarRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+const cedarBody = await cedarRes.json();
+assert.deepEqual(cedarBody.deadlines.map(d => d.date), ['2025-02-01']);
+assert.doesNotMatch(JSON.stringify(cedarBody.deadlines), /250000|termination|end-of-life/i);
+
+console.log('HARBORLINE_DEADLINES_JSON ' + JSON.stringify(deadlinesBody));
+

@@ -6,12 +6,45 @@ export class MatterReadingError extends Error {
   }
 }
 
-export const MATTER_READING_LIMITS = { documents: 12, characters: 1_500_000 };
+export const MATTER_READING_LIMITS = { documents: 12, characters: 1_500_000, bodyBytes: 16_384 };
 
+const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const BASE_TYPES = new Set(["MSA", "SOW", "EXHIBIT", "QUALITY", "PRICING", "PURCHASE_ORDER", "OTHER"]);
 
 function fail(message, status = 409) {
   throw new MatterReadingError(message, status);
+}
+
+export async function readMatterReadingBody(request) {
+  const reader = request.body?.getReader();
+  if (!reader) fail("JSON body required.", 400);
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MATTER_READING_LIMITS.bodyBytes) {
+      await reader.cancel();
+      fail("Request exceeds 16 KiB.", 413);
+    }
+    chunks.push(value);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    fail("Valid JSON required.", 400);
+  }
+}
+
+export function parseMatterReadingDocumentIds(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) fail("JSON object required.", 400);
+  if (typeof body.baseDocumentId !== "string" || !UUID_PATTERN.test(body.baseDocumentId)) fail("Choose the base agreement.", 400);
+  const amendments = body.amendmentDocumentIds ?? [];
+  if (!Array.isArray(amendments) || amendments.some((id) => typeof id !== "string" || !UUID_PATTERN.test(id))) {
+    fail("Amendments must be a list of documents in this matter.", 400);
+  }
+  return { baseDocumentId: body.baseDocumentId, amendmentDocumentIds: amendments };
 }
 
 export function assertReadable(document) {
@@ -126,6 +159,62 @@ export function projectReadingCitations(citations, documents) {
 
 export function projectReadingFacts(analysis, documents) {
   return analysis.facts.map(fact => ({ ...fact, citations: projectReadingCitations(fact.citations, documents) }));
+}
+
+const NON_DEADLINE_WARNING_RE = /^Section [^:]+: (?:Possible walk-away\.|The (?:warranty dollar reserve|forecast volume|dollar value of consigned inventory|dollar late fee) cannot be determined)\b/;
+
+export function projectReadingDeadlineWarnings(warnings) {
+  return (warnings ?? []).filter(warning => !NON_DEADLINE_WARNING_RE.test(warning));
+}
+
+export function projectReadingDeadlines(analysis, documents) {
+  const calendarEntries = (analysis.calendar ?? []).filter(entry => entry.operative);
+  const dependedIds = new Set(calendarEntries.flatMap(entry => entry.depends_on ?? []));
+  const assumptionsById = new Map(
+    (analysis.facts ?? [])
+      .filter(fact => fact.operative && fact.kind === "assumption" && (dependedIds.has(fact.id) || fact.domain === "notice"))
+      .map(fact => [
+        fact.id,
+        {
+          id: fact.id,
+          kind: "assumption",
+          domain: fact.domain,
+          description: fact.statement,
+          date: null,
+          operative: fact.operative,
+          basis: "Assumed convention because the cited text does not state how to count this date.",
+          depends_on: Array.isArray(fact.depends_on) ? [...fact.depends_on] : [],
+          citations: projectReadingCitations(fact.citations, documents),
+        },
+      ]),
+  );
+  const emittedAssumptions = new Set();
+  const deadlines = [];
+  for (const entry of calendarEntries) {
+    const dependsOn = Array.isArray(entry.depends_on) ? [...entry.depends_on] : [];
+    for (const id of dependsOn) {
+      const assumption = assumptionsById.get(id);
+      if (assumption && !emittedAssumptions.has(id)) {
+        emittedAssumptions.add(id);
+        deadlines.push(assumption);
+      }
+    }
+    deadlines.push({
+      id: entry.id,
+      kind: entry.kind,
+      domain: entry.domain,
+      description: entry.description,
+      date: entry.date,
+      operative: entry.operative,
+      basis: entry.basis,
+      depends_on: dependsOn,
+      citations: projectReadingCitations(entry.citations, documents),
+    });
+  }
+  for (const [id, assumption] of assumptionsById) {
+    if (!emittedAssumptions.has(id)) deadlines.push(assumption);
+  }
+  return deadlines;
 }
 
 export function readingFactLabel(fact, uncertain) {

@@ -4,7 +4,7 @@ import { extractDocument } from "@/lib/documentExtraction";
 import { accessErrorResponse, requireMatterAccess } from "@/lib/access";
 import { ContractTwinRequestError, analyzeAgreementText } from "@/lib/contracttwinCoreClient";
 import { databaseConfigured, query } from "@/lib/db";
-import { MatterReadingError, assertReadable, projectReadingCitations, projectReadingFacts, buildMatterReadingRequest, type MatterReadingDocument } from "@/lib/matterDocumentReading.mjs";
+import { MatterReadingError, assertReadable, projectReadingCitations, projectReadingDeadlines, projectReadingFacts, buildMatterReadingRequest, type MatterReadingDocument } from "@/lib/matterDocumentReading.mjs";
 import { internalErrorResponse } from "@/lib/safeErrors";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -146,6 +146,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     );
     await assertSourcesUnchanged();
     const facts = projectReadingFacts(analysis, reading.documents);
+    const deadlines = projectReadingDeadlines(analysis, reading.documents);
     if (!facts.some(fact => fact.citations.some(citation => citation.quote.trim()))) reading.notes.push("The reading did not include a cited sentence. No operative conclusion can be drawn.");
     return Response.json({
       ok: true,
@@ -157,6 +158,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       operativeStatusUncertain: analysis.warnings.length > 0 || reading.notes.length > 0 || extractionWarnings.length > 0,
       documents: reading.documents,
       facts,
+      deadlines,
       impacts: analysis.exposure.domains.flatMap((domain) =>
         domain.impacts.map((impact) => ({
           domain: domain.domain,
