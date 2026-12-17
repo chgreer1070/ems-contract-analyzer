@@ -16,9 +16,11 @@ function normalizeText(value: string): string {
 }
 
 /**
- * Verify remote operative text against local body evidence in one linear pass.
- * Comment "leak" checks only fire when comment text is not already part of the
- * expected body text, so short reviewer notes like "1" or "a" do not 409.
+ * Verify remote operative text against local body evidence in one O(N) pass.
+ * Whitespace is normalized across paragraph breaks so a comment that only quotes
+ * body wording spanning two paragraphs does not matter: the remote text must
+ * match the expected body exactly. Extra leaked comment tokens (even when they
+ * duplicate body wording) change the normalized string and fail closed.
  */
 export function assertDocxRemoteMatchesLocalEvidence(
   filename: string,
@@ -34,31 +36,13 @@ export function assertDocxRemoteMatchesLocalEvidence(
     throw new MatterReadingError(`${filename} has no readable body text for verification.`, 409);
   }
 
+  const expected = normalizeText(bodyParagraphs.join(" "));
   const remote = normalizeText(remoteText);
-  const expectedBody = bodyParagraphs.join("\n");
-  let cursor = 0;
-  for (const paragraph of bodyParagraphs) {
-    const index = remote.indexOf(paragraph, cursor);
-    if (index === -1) {
-      throw new MatterReadingError(
-        `${filename} remote extraction does not match the verified Word package body text.`,
-        409,
-      );
-    }
-    cursor = index + paragraph.length;
-  }
-
-  for (const comment of evidence.comments) {
-    const commentText = normalizeText(comment.text);
-    if (!commentText) continue;
-    // Only treat as a leak when the comment is not already ordinary body wording.
-    if (expectedBody.includes(commentText)) continue;
-    if (remote.includes(commentText)) {
-      throw new MatterReadingError(
-        `${filename} returned comment text on the operative agreement path.`,
-        409,
-      );
-    }
+  if (remote !== expected) {
+    throw new MatterReadingError(
+      `${filename} remote extraction does not match the verified Word package body text.`,
+      409,
+    );
   }
 }
 

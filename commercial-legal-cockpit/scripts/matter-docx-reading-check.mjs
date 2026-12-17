@@ -108,11 +108,19 @@ except ValueError as exc:
 else:
     print(r.model_dump_json())`,
     ],
-    { input: JSON.stringify(body), encoding: "utf8", env: pythonEnv },
+    { input: JSON.stringify(body), encoding: "utf8", env: pythonEnv, maxBuffer: 32 * 1024 * 1024 },
   );
   if (raw.startsWith("REFUSAL:")) throw new ContractTwinRequestError(raw.slice("REFUSAL:".length).trim(), 400);
   return JSON.parse(raw);
 }
+
+const { assertDocxRemoteMatchesLocalEvidence } = load("lib/matterDocxOperativeText.ts", {
+  "@/lib/documentExtraction": { extractDocument: async () => {
+    throw new Error("assertDocxRemoteMatchesLocalEvidence unit path must not extract.");
+  } },
+  "@/lib/contracttwinCoreClient": { ContractTwinCoreClient: {} },
+  "@/lib/matterDocumentReading.mjs": helpers,
+});
 
 async function extractMatterDocxOperativeText({ filename, bytes, mimeType, extractionMethod }) {
   const packageCheck = await extractDocument(bytes, mimeType);
@@ -129,36 +137,7 @@ async function extractMatterDocxOperativeText({ filename, bytes, mimeType, extra
   }
   const result = pythonExtract(filename, bytes);
   if (!result.ok) throw new ContractTwinRequestError(result.error, 400);
-  const normalize = (value) => value.replace(/\s+/g, " ").trim();
-  const bodyParagraphs = packageCheck.docxEvidence.stories
-    .filter((story) => story.kind === "body")
-    .flatMap((story) => story.paragraphs)
-    .map((paragraph) => normalize(paragraph.proposedText))
-    .filter((paragraph) => paragraph.length > 0);
-  if (bodyParagraphs.length === 0) {
-    throw new helpers.MatterReadingError(`${filename} has no readable body text for verification.`, 409);
-  }
-  const remote = normalize(result.body.text);
-  const expectedBody = bodyParagraphs.join("\n");
-  let cursor = 0;
-  for (const paragraph of bodyParagraphs) {
-    const index = remote.indexOf(paragraph, cursor);
-    if (index === -1) {
-      throw new helpers.MatterReadingError(
-        `${filename} remote extraction does not match the verified Word package body text.`,
-        409,
-      );
-    }
-    cursor = index + paragraph.length;
-  }
-  for (const item of packageCheck.docxEvidence.comments) {
-    const commentText = normalize(item.text);
-    if (!commentText) continue;
-    if (expectedBody.includes(commentText)) continue;
-    if (remote.includes(commentText)) {
-      throw new helpers.MatterReadingError(`${filename} returned comment text on the operative agreement path.`, 409);
-    }
-  }
+  assertDocxRemoteMatchesLocalEvidence(filename, packageCheck.docxEvidence, result.body.text);
   const warnings = [];
   if (result.body.revisions.length > 0 || result.body.annotations.length > 0) {
     warnings.push("Comments and tracked changes stay off the operative agreement path.");
@@ -431,5 +410,47 @@ await assert.rejects(
     /invalid JSON response/i.test(error.message),
 );
 console.log("PASS null/non-object extract JSON becomes a clear service error");
+
+// Whole-text verification: leaked duplicate comment tokens fail; cross-paragraph quotes do not.
+const crossParagraphEvidence = {
+  stories: [
+    {
+      kind: "body",
+      paragraphs: [{ proposedText: "Para one ends here." }, { proposedText: "Para two begins here." }],
+    },
+  ],
+  comments: [{ text: "one ends here. Para two" }],
+};
+assert.doesNotThrow(() =>
+  assertDocxRemoteMatchesLocalEvidence(
+    "cross-paragraph.docx",
+    crossParagraphEvidence,
+    "Para one ends here.\nPara two begins here.",
+  ),
+);
+console.log("PASS cross-paragraph comment quotes do not false-positive against normalized body text");
+
+const duplicateLeakEvidence = {
+  stories: [
+    {
+      kind: "body",
+      paragraphs: [{ proposedText: "Payment terms are net thirty (30) days." }],
+    },
+  ],
+  comments: [{ text: "Payment terms are net thirty (30) days." }],
+};
+assert.throws(
+  () =>
+    assertDocxRemoteMatchesLocalEvidence(
+      "duplicate-leak.docx",
+      duplicateLeakEvidence,
+      "Payment terms are net thirty (30) days. Payment terms are net thirty (30) days.",
+    ),
+  (error) =>
+    error instanceof helpers.MatterReadingError &&
+    error.status === 409 &&
+    /does not match the verified Word package body text/i.test(error.message),
+);
+console.log("PASS leaked duplicate comment tokens fail whole-text verification");
 
 console.log("Matter DOCX reading checks passed.");

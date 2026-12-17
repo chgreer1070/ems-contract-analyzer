@@ -55,7 +55,9 @@ def create_app() -> FastAPI:
             extraction = await run_in_threadpool(extract_upload, name, data)
         except (IngestError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        get_repository().append_audit(
+        # SQLite audit writes are blocking; keep them off the event loop.
+        await run_in_threadpool(
+            get_repository().append_audit,
             actor,
             "document.extracted",
             None,
