@@ -13,6 +13,11 @@ label stays on the stored line. Inside a table, that line stays on its own
 line: other cells in the row are not joined onto it. A box anchored between
 two parts of one sentence stays on its own line, and those parts stay one
 sentence. Comments stay notes. The quote checker uses only the operative text.
+
+Headers, footers, and endnotes stay off the operative agreement path by design
+(page chrome and separate endnote stories are not treated as governing body
+text). When those parts contain readable words, a warning is returned so the
+reading stays visibly uncertain.
 """
 
 from __future__ import annotations
@@ -58,6 +63,7 @@ def read_docx(data: bytes, filename: str) -> tuple[str, list[Revision], list[Ann
                 raise DocxReadError(f"{os.path.basename(filename)} has no document body.") from exc
             footnotes_xml = _optional_zip(package, "word/footnotes.xml")
             comments_xml = _optional_zip(package, "word/comments.xml")
+            outside_warnings = _outside_story_warnings(package)
             try:
                 root = ElementTree.fromstring(xml)
             except ElementTree.ParseError as exc:
@@ -85,7 +91,7 @@ def read_docx(data: bytes, filename: str) -> tuple[str, list[Revision], list[Ann
     if footnotes_xml is not None:
         lines.extend(_footnotes(footnotes_xml, footnote_labels))
     annotations = _comments(comments_xml) if comments_xml is not None else []
-    return "\n".join(lines), revisions, annotations, []
+    return "\n".join(lines), revisions, annotations, outside_warnings
 
 
 def _paragraph(paragraph, location: str) -> tuple[str, list[Revision]]:
@@ -481,6 +487,47 @@ def _outside_footnote_reference(package: ZipFile) -> bool:
 def _could_be_outside_story(name: str) -> bool:
     base = posixpath.basename(name).lower()
     return base.startswith("header") or base.startswith("footer") or base == "comments.xml"
+
+
+def _outside_story_warnings(package: ZipFile) -> list[str]:
+    """Warn when header/footer/endnote parts have words that stay off the operative path."""
+
+    warnings: list[str] = []
+    for name in package.namelist():
+        base = posixpath.basename(name).lower()
+        if base.startswith("header"):
+            label = "Header"
+        elif base.startswith("footer"):
+            label = "Footer"
+        elif base == "endnotes.xml":
+            label = "Endnote"
+        else:
+            continue
+        try:
+            data = package.read(name)
+        except (KeyError, BadZipFile):
+            continue
+        try:
+            root = ElementTree.fromstring(data)
+        except ElementTree.ParseError:
+            continue
+        if _story_has_readable_words(root):
+            warning = (
+                f"{label} text is present but stays off the operative agreement path. "
+                "Only the document body, footnotes, and text boxes are read as agreement text."
+            )
+            if warning not in warnings:
+                warnings.append(warning)
+    return warnings
+
+
+def _story_has_readable_words(root) -> bool:
+    for item in root.iter():
+        if item.tag not in {f"{WORD_NAMESPACE}t", f"{WORD_NAMESPACE}delText"}:
+            continue
+        if (item.text or "").strip() or (item.tail or "").strip():
+            return True
+    return False
 
 
 def _contains_footnote_reference(node) -> bool:

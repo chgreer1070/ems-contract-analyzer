@@ -91,43 +91,13 @@ const store = new Map();
 const blobs = new Map();
 let serviceCalls = 0;
 
-const { POST } = load("app/api/matters/[id]/reading/route.ts", {
-  "@/lib/access": { accessErrorResponse: () => null, requireMatterAccess: async () => {} },
-  "@/lib/db": {
-    databaseConfigured: () => true,
-    query: async (_sql, [_matter, ids]) => ({
-      rows: structuredClone([...store.values()].filter((document) => ids.includes(document.id))),
-    }),
-  },
-  "@/lib/matterDocumentReading.mjs": helpers,
-  "@/lib/documentExtraction": { extractDocument },
-  "@/lib/safeErrors": {
-    internalErrorResponse: (error) => {
-      throw error;
-    },
-  },
-  "@vercel/blob": {
-    get: async (path) => ({
-      statusCode: 200,
-      stream: new Response(blobs.get(path)).body,
-    }),
-  },
-  "@/lib/contracttwinCoreClient": {
-    ContractTwinRequestError,
-    ContractTwinCoreClient: {
-      extractDocumentText: async (_url, file) => {
-        const result = pythonExtract(file.filename, file.bytes);
-        if (!result.ok) throw new ContractTwinRequestError(result.error, 400);
-        return { filename: file.filename, ...result.body };
-      },
-    },
-    analyzeAgreementText: async (_url, body) => {
-      serviceCalls += 1;
-      const raw = execFileSync(
-        pythonBin,
-        [
-          "-c",
-          `import json,sys
+async function analyzeAgreementText(_url, body) {
+  serviceCalls += 1;
+  const raw = execFileSync(
+    pythonBin,
+    [
+      "-c",
+      `import json,sys
 from contracttwin.models import AgreementInput
 from contracttwin.pipeline import AnalysisRequest,analyze
 x=AgreementInput.model_validate(json.load(sys.stdin))
@@ -137,14 +107,90 @@ except ValueError as exc:
     print('REFUSAL:' + str(exc))
 else:
     print(r.model_dump_json())`,
-        ],
-        { input: JSON.stringify(body), encoding: "utf8", env: pythonEnv },
+    ],
+    { input: JSON.stringify(body), encoding: "utf8", env: pythonEnv },
+  );
+  if (raw.startsWith("REFUSAL:")) throw new ContractTwinRequestError(raw.slice("REFUSAL:".length).trim(), 400);
+  return JSON.parse(raw);
+}
+
+async function extractMatterDocxOperativeText({ filename, bytes, mimeType, extractionMethod }) {
+  const packageCheck = await extractDocument(bytes, mimeType);
+  if (
+    packageCheck.method !== "DOCX_OOXML_EVIDENCE" ||
+    packageCheck.method !== extractionMethod ||
+    !packageCheck.docxEvidence ||
+    packageCheck.docxEvidence.analysisEligible !== true
+  ) {
+    throw new helpers.MatterReadingError(
+      `${filename} is unsupported, corrupted, or ambiguous and cannot be read as the agreement.`,
+      409,
+    );
+  }
+  const result = pythonExtract(filename, bytes);
+  if (!result.ok) throw new ContractTwinRequestError(result.error, 400);
+  const normalize = (value) => value.replace(/\s+/g, " ").trim();
+  const remote = normalize(result.body.text);
+  for (const item of packageCheck.docxEvidence.comments) {
+    const commentText = normalize(item.text);
+    if (commentText && remote.includes(commentText)) {
+      throw new helpers.MatterReadingError(`${filename} returned comment text on the operative agreement path.`, 409);
+    }
+  }
+  const bodyParagraphs = packageCheck.docxEvidence.stories
+    .filter((story) => story.kind === "body")
+    .flatMap((story) => story.paragraphs)
+    .map((paragraph) => normalize(paragraph.proposedText))
+    .filter((paragraph) => paragraph.length >= 12);
+  if (bodyParagraphs.length === 0) {
+    throw new helpers.MatterReadingError(`${filename} has no readable body text for verification.`, 409);
+  }
+  for (const paragraph of bodyParagraphs) {
+    if (!remote.includes(paragraph)) {
+      throw new helpers.MatterReadingError(
+        `${filename} remote extraction does not match the verified Word package body text.`,
+        409,
       );
-      if (raw.startsWith("REFUSAL:")) throw new ContractTwinRequestError(raw.slice("REFUSAL:".length).trim(), 400);
-      return JSON.parse(raw);
+    }
+  }
+  const warnings = [];
+  if (result.body.revisions.length > 0 || result.body.annotations.length > 0) {
+    warnings.push(`${filename}: Comments and tracked changes stay off the operative agreement path.`);
+  }
+  warnings.push(...result.body.warnings.map((warning) => `${filename}: ${warning}`));
+  return { text: result.body.text, warnings };
+}
+
+const routeMocks = {
+  "@/lib/access": { accessErrorResponse: () => null, requireMatterAccess: async () => {} },
+  "@/lib/db": {
+    databaseConfigured: () => true,
+    query: async (_sql, [_matter, ids]) => ({
+      rows: structuredClone([...store.values()].filter((document) => ids.includes(document.id))),
+    }),
+  },
+  "@/lib/matterDocumentReading.mjs": helpers,
+  "@/lib/documentExtraction": { extractDocument },
+  "@/lib/matterDocxOperativeText": { extractMatterDocxOperativeText },
+  "@/lib/safeErrors": {
+    internalErrorResponse: (error) => {
+      throw error;
     },
   },
-});
+  "@vercel/blob": {
+    get: async (pathname) => ({
+      statusCode: 200,
+      stream: new Response(blobs.get(pathname)).body,
+    }),
+  },
+  "@/lib/contracttwinCoreClient": {
+    ContractTwinRequestError,
+    analyzeAgreementText,
+  },
+};
+
+const { POST } = load("app/api/matters/[id]/reading/route.ts", routeMocks);
+const { POST: postDeadlines } = load("app/api/matters/[id]/reading/deadlines/route.ts", routeMocks);
 
 process.env.CONTRACTTWIN_CORE_URL = "http://unused.test";
 process.env.CONTRACTTWIN_API_KEY = "synthetic-test";
@@ -185,6 +231,17 @@ async function readMatter() {
   return { status: response.status, body: await response.json() };
 }
 
+async function readDeadlines() {
+  const response = await postDeadlines(
+    new Request("http://local/reading/deadlines", {
+      method: "POST",
+      body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }),
+    }),
+    { params: Promise.resolve({ id: "synthetic-docx-matter" }) },
+  );
+  return { status: response.status, body: await response.json() };
+}
+
 // (1) Accepted clean DOCX agreement
 const cleanBytes = await fixture({
   body: p(text("1.1 Payment. Customer shall pay each undisputed invoice within thirty (30) days after the invoice date.")),
@@ -201,9 +258,28 @@ assert.equal(result.status, 200, JSON.stringify(result.body));
 assert.equal(result.body.relianceRecord, false);
 assert.equal(result.body.approval, false);
 assert.equal(serviceCalls, 1);
-assert.ok(result.body.facts.some((fact) => /30|thirty/i.test(fact.statement) || fact.citations.some((c) => /thirty \(30\)/.test(c.quote))));
+const paymentFact = result.body.facts.find(
+  (fact) =>
+    /Operative payment term is 30 days after the invoice date/i.test(fact.statement) &&
+    fact.citations.some((citation) =>
+      /1\.1 Payment\. Customer shall pay each undisputed invoice within thirty \(30\) days after the invoice date/.test(
+        citation.quote,
+      ),
+    ),
+);
+assert.ok(paymentFact, JSON.stringify(result.body.facts));
 assert.match(result.body.notes.join("\n"), /Comments and tracked changes stay off the operative agreement path/);
 console.log("PASS clean accepted DOCX reads through the matter path");
+
+serviceCalls = 0;
+const deadlinesResult = await readDeadlines();
+assert.equal(deadlinesResult.status, 200, JSON.stringify(deadlinesResult.body));
+assert.equal(deadlinesResult.body.relianceRecord, false);
+assert.equal(deadlinesResult.body.approval, false);
+assert.equal(serviceCalls, 1);
+assert.ok(Array.isArray(deadlinesResult.body.deadlines));
+assert.match(deadlinesResult.body.notes.join("\n"), /Comments and tracked changes stay off the operative agreement path/);
+console.log("PASS clean accepted DOCX reads through the notice-deadlines path");
 
 // (2) Comments and tracked changes stay off the agreement path
 const negotiatedBody =

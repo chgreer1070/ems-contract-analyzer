@@ -57,15 +57,15 @@ const { POST } = load('app/api/matters/[id]/reading/route.ts', {
   '@/lib/db': { databaseConfigured: () => true, query: async (_sql, [_matter, ids]) => ({ rows: structuredClone(documents.filter(d => ids.includes(d.id))) }) },
   '@/lib/matterDocumentReading.mjs': helpers,
   '@/lib/documentExtraction': { extractDocument },
+  '@/lib/matterDocxOperativeText': {
+    extractMatterDocxOperativeText: async () => {
+      throw new ContractTwinRequestError('Word extract is covered by matter-docx-reading-check.', 400);
+    },
+  },
   '@/lib/safeErrors': { internalErrorResponse: error => { throw error; } },
   '@vercel/blob': { get: async path => ({ statusCode: 200, stream: new Response(texts[path] + (tamper ? 'tampered' : '')).body }) },
   '@/lib/contracttwinCoreClient': {
     ContractTwinRequestError,
-    ContractTwinCoreClient: {
-      extractDocumentText: async () => {
-        throw new ContractTwinRequestError('Word extract is covered by matter-docx-reading-check.', 400);
-      },
-    },
     analyzeAgreementText: async (_url, body) => {
     sent = body; serviceCalls++;
     if (changeDuringAnalysis) documents[0].security_scan_status = "QUARANTINED";
@@ -263,6 +263,11 @@ const { POST: postDeadlines } = load('app/api/matters/[id]/reading/deadlines/rou
   '@/lib/db': { databaseConfigured: () => true, query: async (_sql, [_matter, ids]) => ({ rows: structuredClone(documents.filter(d => ids.includes(d.id))) }) },
   '@/lib/matterDocumentReading.mjs': helpers,
   '@/lib/documentExtraction': { extractDocument },
+  '@/lib/matterDocxOperativeText': {
+    extractMatterDocxOperativeText: async () => {
+      throw new ContractTwinRequestError('Word extract is covered by matter-docx-reading-check.', 400);
+    },
+  },
   '@/lib/safeErrors': { internalErrorResponse: error => { throw error; } },
   '@vercel/blob': { get: async path => ({ statusCode: 200, stream: new Response(texts[path] + (tamper ? 'tampered' : '')).body }) },
   '@/lib/contracttwinCoreClient': { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => {

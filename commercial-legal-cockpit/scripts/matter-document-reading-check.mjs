@@ -125,8 +125,10 @@ for (const source of [route, deadlinesRoute]) {
   assert.doesNotMatch(source, /insert into|update\s+documents|delete\s+from|analysis_runs|decision_requests|LEGAL_RELIANCE_ENABLED/i);
   assert.doesNotMatch(source, /amendmentOrderConfirmed/);
 }
-assert.match(route, /ContractTwinCoreClient\.extractDocumentText/);
-assert.match(route, /DOCX_OOXML_EVIDENCE/);
+for (const source of [route, deadlinesRoute]) {
+  assert.match(source, /extractMatterDocxOperativeText/);
+  assert.match(source, /DOCX_OOXML_EVIDENCE/);
+}
 assert.doesNotMatch(deadlinesRoute, /\bamount\b|\bimpacts\b|\bexposure\b/);
 for (const source of [deadlinesRoute, helperSource, panel]) {
   assert.doesNotMatch(source, /\bnew Date\b|\bDate\.parse\b|\bDate\.UTC\b|\bsetDate\b|\b86_?400_?000\b/);
@@ -216,6 +218,11 @@ const { POST: postDeadlines } = loadTs("app/api/matters/[id]/reading/deadlines/r
   },
   "@/lib/matterDocumentReading.mjs": helpers,
   "@/lib/documentExtraction": { extractDocument },
+  "@/lib/matterDocxOperativeText": {
+    extractMatterDocxOperativeText: async () => {
+      throw new helpers.MatterReadingError("Word extract is covered by matter-docx-reading-check.", 400);
+    },
+  },
   "@/lib/safeErrors": { internalErrorResponse: (error) => { throw error; } },
   "@vercel/blob": { get: async (pathname) => ({ statusCode: 200, stream: new Response(blobTexts[pathname]).body }) },
   "@/lib/contracttwinCoreClient": { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => mockAnalysis(body) },

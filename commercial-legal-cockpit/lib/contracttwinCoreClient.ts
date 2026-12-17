@@ -119,6 +119,33 @@ export type ContractTwinDocumentExtraction = {
   warnings: string[];
 };
 
+/** Join a service base URL (which may include a path prefix) with an API path. */
+export function contractTwinServiceUrl(serviceUrl: string, apiPath: string): string {
+  const base = serviceUrl.endsWith("/") ? serviceUrl : `${serviceUrl}/`;
+  const relative = apiPath.replace(/^\//, "");
+  return new URL(relative, base).toString();
+}
+
+async function readJsonBody<T>(response: Response): Promise<T> {
+  let raw: string;
+  try {
+    raw = await response.text();
+  } catch {
+    throw new ContractTwinRequestError(
+      `ContractTwin reading service returned ${response.status} and the response body could not be read.`,
+      response.status,
+    );
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new ContractTwinRequestError(
+      `ContractTwin reading service returned a non-JSON response (${response.status}).`,
+      response.status >= 400 ? response.status : 502,
+    );
+  }
+}
+
 /** Thin helpers for the separate Python reading service. Not on the legal-reliance path. */
 export class ContractTwinCoreClient {
   static async extractDocumentText(
@@ -130,7 +157,7 @@ export class ContractTwinCoreClient {
     const form = new FormData();
     const blob = new Blob([file.bytes as BlobPart], { type: file.mimeType });
     form.append("file", blob, file.filename);
-    const response = await fetchImpl(new URL("/v1/documents/extract", serviceUrl), {
+    const response = await fetchImpl(contractTwinServiceUrl(serviceUrl, "/v1/documents/extract"), {
       method: "POST",
       headers: {
         accept: "application/json",
@@ -141,7 +168,7 @@ export class ContractTwinCoreClient {
     if (!response.ok) {
       throw new ContractTwinRequestError(await readServiceError(response), response.status);
     }
-    const body = (await response.json()) as ContractTwinDocumentExtraction;
+    const body = await readJsonBody<ContractTwinDocumentExtraction>(response);
     if (typeof body.text !== "string" || !body.text.trim()) {
       throw new ContractTwinRequestError("The Word file produced no operative agreement text.", 400);
     }
@@ -161,7 +188,12 @@ export class ContractTwinCoreClient {
 }
 
 async function readServiceError(response: Response): Promise<string> {
-  const detail = await response.text();
+  let detail = "";
+  try {
+    detail = await response.text();
+  } catch {
+    return `ContractTwin reading service returned ${response.status} and the error body could not be read.`;
+  }
   let message = `ContractTwin reading service returned ${response.status}: ${detail}`;
   try {
     const parsed = JSON.parse(detail) as { detail?: unknown };
@@ -178,7 +210,7 @@ export async function analyzeAgreementText(
   options: { apiKey: string; fetchImpl?: typeof fetch },
 ): Promise<ContractTwinAnalysis> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const response = await fetchImpl(new URL("/v1/agreements", serviceUrl), {
+  const response = await fetchImpl(contractTwinServiceUrl(serviceUrl, "/v1/agreements"), {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -190,7 +222,7 @@ export async function analyzeAgreementText(
   if (!response.ok) {
     throw new ContractTwinRequestError(await readServiceError(response), response.status);
   }
-  return (await response.json()) as ContractTwinAnalysis;
+  return readJsonBody<ContractTwinAnalysis>(response);
 }
 
 export async function markAgreementLookedAt(
@@ -199,15 +231,17 @@ export async function markAgreementLookedAt(
   options: { apiKey: string; fetchImpl?: typeof fetch },
 ): Promise<{ message: string }> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const response = await fetchImpl(new URL(`/v1/agreements/${encodeURIComponent(analysisId)}/looked-at`, serviceUrl), {
-    method: "POST",
-    headers: { accept: "application/json", "x-api-key": options.apiKey },
-  });
+  const response = await fetchImpl(
+    contractTwinServiceUrl(serviceUrl, `/v1/agreements/${encodeURIComponent(analysisId)}/looked-at`),
+    {
+      method: "POST",
+      headers: { accept: "application/json", "x-api-key": options.apiKey },
+    },
+  );
   if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`ContractTwin reading service returned ${response.status}: ${detail}`);
+    throw new ContractTwinRequestError(await readServiceError(response), response.status);
   }
-  return (await response.json()) as { message: string };
+  return readJsonBody<{ message: string }>(response);
 }
 
 export function describeImpact(impact: ContractTwinImpact): string {

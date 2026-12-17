@@ -13,6 +13,7 @@ import json
 import os
 
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contracttwin.ingest import MAX_DOCUMENTS, MAX_UPLOAD_BYTES, Extraction, IngestError, extract_upload
@@ -50,7 +51,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="Each uploaded file needs its own plain file name.")
         try:
             data = await _read_capped(file)
-            extraction = extract_upload(name, data)
+            # Parsing Word packages is CPU-bound; keep the event loop free for other requests.
+            extraction = await run_in_threadpool(extract_upload, name, data)
         except (IngestError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         get_repository().append_audit(

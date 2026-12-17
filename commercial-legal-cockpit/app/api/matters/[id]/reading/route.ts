@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { get } from "@vercel/blob";
 import { extractDocument } from "@/lib/documentExtraction";
 import { accessErrorResponse, requireMatterAccess } from "@/lib/access";
-import { ContractTwinCoreClient, ContractTwinRequestError, analyzeAgreementText } from "@/lib/contracttwinCoreClient";
+import { ContractTwinRequestError, analyzeAgreementText } from "@/lib/contracttwinCoreClient";
 import { databaseConfigured, query } from "@/lib/db";
+import { extractMatterDocxOperativeText } from "@/lib/matterDocxOperativeText";
 import { MatterReadingError, assertReadable, projectReadingCitations, projectReadingDeadlines, projectReadingFacts, buildMatterReadingRequest, type MatterReadingDocument } from "@/lib/matterDocumentReading.mjs";
 import { internalErrorResponse } from "@/lib/safeErrors";
 
@@ -123,29 +124,16 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       if (sha !== document.server_sha256?.toLowerCase()) throw new MatterReadingError("The source file no longer matches its verified hash.", 409);
       let operativeText: string;
       if (document.extraction_method === "DOCX_OOXML_EVIDENCE") {
-        const packageCheck = await extractDocument(bytes, document.mime_type);
-        if (
-          packageCheck.method !== "DOCX_OOXML_EVIDENCE" ||
-          !packageCheck.docxEvidence ||
-          packageCheck.docxEvidence.analysisEligible !== true
-        ) {
-          throw new MatterReadingError(
-            `${document.filename} is unsupported, corrupted, or ambiguous and cannot be read as the agreement.`,
-            409,
-          );
-        }
-        const extracted = await ContractTwinCoreClient.extractDocumentText(
-          config.serviceUrl,
-          { filename: document.filename, bytes, mimeType: document.mime_type },
-          { apiKey: config.apiKey },
-        );
+        const extracted = await extractMatterDocxOperativeText({
+          filename: document.filename,
+          bytes,
+          mimeType: document.mime_type,
+          extractionMethod: document.extraction_method,
+          serviceUrl: config.serviceUrl,
+          apiKey: config.apiKey,
+        });
         operativeText = extracted.text;
-        if (extracted.revisions.length > 0 || extracted.annotations.length > 0) {
-          extractionWarnings.push(
-            `${document.filename}: Comments and tracked changes stay off the operative agreement path.`,
-          );
-        }
-        extractionWarnings.push(...extracted.warnings.map((warning) => `${document.filename}: ${warning}`));
+        extractionWarnings.push(...extracted.warnings);
       } else {
         const extracted = await extractDocument(bytes, document.mime_type);
         if (extracted.method !== document.extraction_method || extracted.canonicalText === undefined) {
