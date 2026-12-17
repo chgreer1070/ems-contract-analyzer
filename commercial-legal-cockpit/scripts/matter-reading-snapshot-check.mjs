@@ -78,8 +78,13 @@ const result = await build({
 const outfile = join(tmpdir(), `matter-reading-snapshots-${process.pid}.cjs`);
 writeFileSync(outfile, result.outputFiles[0].text);
 const require = createRequire(import.meta.url);
-const { MatterReadingSnapshots, MatterReadingSnapshotError } = require(outfile);
-unlinkSync(outfile);
+let MatterReadingSnapshots;
+let MatterReadingSnapshotError;
+try {
+  ({ MatterReadingSnapshots, MatterReadingSnapshotError } = require(outfile));
+} finally {
+  unlinkSync(outfile);
+}
 
 const payload = {
   analysisId: "analysis-synthetic-1",
@@ -198,6 +203,15 @@ assert.match(MatterReadingSnapshots.bindingSecret(), /./);
 process.env.READING_SNAPSHOT_BINDING_SECRET = "dedicated-reading-snapshot-binding-secret";
 process.env.BETTER_AUTH_SECRET = "short";
 assert.equal(MatterReadingSnapshots.bindingSecret(), "dedicated-reading-snapshot-binding-secret");
+process.env.READING_SNAPSHOT_BINDING_SECRET = "too-short";
+process.env.BETTER_AUTH_SECRET = "matter-reading-snapshot-check-secret";
+assert.throws(
+  () => MatterReadingSnapshots.bindingSecret(),
+  (error) =>
+    error instanceof MatterReadingSnapshotError
+    && error.status === 503
+    && /READING_SNAPSHOT_BINDING_SECRET must be at least 16 characters/i.test(error.message),
+);
 delete process.env.READING_SNAPSHOT_BINDING_SECRET;
 process.env.BETTER_AUTH_SECRET = "matter-reading-snapshot-check-secret";
 
@@ -215,16 +229,29 @@ function handlerSource(routeSource, name) {
 const routeSource = readFileSync(join(root, "app/api/matters/[id]/reading/snapshots/route.ts"), "utf8");
 const getHandler = handlerSource(routeSource, "GET");
 const postHandler = handlerSource(routeSource, "POST");
+assert.match(routeSource, /const BODY_LIMIT = 786_432;/);
+assert.match(routeSource, /Request body could not be read/);
 assert.match(getHandler, /requireMatterAccess\(request,\s*id,\s*"VIEW"\)/);
 assert.match(postHandler, /requireMatterAccess\(request,\s*id,\s*"EDIT"\)/);
 assert.match(postHandler, /assertReadingBinding\(/);
 assert.match(postHandler, /assertReadingBindingToken\(/);
 assert.doesNotMatch(postHandler, /requireMatterAccess\(request,\s*id,\s*"VIEW"\)/);
 assert.doesNotMatch(getHandler, /requireMatterAccess\(request,\s*id,\s*"EDIT"\)/);
+assert.match(
+  getHandler,
+  /await requireMatterAccess\(request,\s*id,\s*"VIEW"\);\s*if\s*\(!databaseConfigured\(\)\)/,
+);
+assert.match(
+  postHandler,
+  /await requireMatterAccess\(request,\s*id,\s*"EDIT"\);\s*if\s*\(!databaseConfigured\(\)\)/,
+);
 
 const readingRoute = readFileSync(join(root, "app/api/matters/[id]/reading/route.ts"), "utf8");
 assert.match(readingRoute, /signReadingBinding\(/);
 assert.match(readingRoute, /readingBindingToken/);
+assert.match(readingRoute, /citations:\s*projectReadingCitations\(impact\.citations,\s*reading\.documents\)/);
+assert.match(readingRoute, /exposure,\s*\n\s*\}\);/);
+assert.match(readingRoute, /impacts:\s*exposure\.domains\.flatMap/);
 
 const uiSource = readFileSync(join(root, "components/MatterDocumentReading.tsx"), "utf8");
 assert.match(uiSource, /readingGenerationRef/);
