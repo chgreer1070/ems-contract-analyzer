@@ -49,6 +49,44 @@ test("a matter reads its own text and keeps Word comments off the agreement path
       },
     }),
   );
+  const savedSnapshots: Array<Record<string, unknown>> = [];
+  await page.route(`**/api/matters/${matterId}/reading/snapshots`, async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        json: {
+          ok: true,
+          relianceRecord: false,
+          approval: false,
+          disclaimer: "Saved reading snapshot — not an approval, not a decision, and not legal-reliance evidence.",
+          snapshots: savedSnapshots,
+        },
+      });
+      return;
+    }
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    expect(body.relianceRecord).toBe(false);
+    expect(body.approval).toBe(false);
+    const snapshot = {
+      id: "00000000-0000-4000-8000-0000000000s1",
+      analysisId: body.analysisId,
+      engineVersion: body.engineVersion,
+      snapshotHash: "b".repeat(64),
+      createdAt: "2025-11-16T12:00:00.000Z",
+      disclaimer: "Saved reading snapshot — not an approval, not a decision, and not legal-reliance evidence.",
+      relianceRecord: false,
+      approval: false,
+    };
+    savedSnapshots.unshift(snapshot);
+    await route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        disclaimer: snapshot.disclaimer,
+        snapshot,
+      },
+    });
+  });
   await page.route(`**/api/matters/${matterId}/reading`, async (route) => {
     const body = route.request().postDataJSON() as { baseDocumentId?: string; amendmentDocumentIds?: string[] };
     expect(body.baseDocumentId).toBe(baseId);
@@ -58,6 +96,11 @@ test("a matter reads its own text and keeps Word comments off the agreement path
         ok: true,
         relianceRecord: false,
         approval: false,
+        analysisId: "analysis-synthetic-harborline",
+        engineVersion: "contracttwin-test-1",
+        documentShas: [{ documentId: baseId, serverSha256: "a".repeat(64) }],
+        calendar: [],
+        exposure: { domains: [] },
         disclaimer: "This is a reading aid. It is not a legal conclusion.",
         notes: ["sample-msa.txt is still a draft."],
         warnings: ["An amendment replacement could not be read."],
@@ -102,6 +145,11 @@ test("a matter reads its own text and keeps Word comments off the agreement path
   await expect(page.getByTestId("matter-reading-fact")).toContainText("Contractual fact — current in this conditional reading; operative status requires review");
   await expect(page.getByTestId("matter-reading-fact")).not.toContainText("In force");
   await expect(page.getByTestId("matter-reading-impact")).not.toContainText("USD");
+  await page.getByTestId("save-reading-snapshot").click();
+  await expect(page.getByTestId("reading-snapshot-saved")).toContainText("not an approval");
+  await expect(page.getByTestId("reading-snapshot-item")).toContainText("not an approval");
+  await expect(page.getByTestId("reading-snapshot-list")).toContainText("NOT AN APPROVAL");
+  await page.screenshot({ path: "/opt/cursor/artifacts/matter-reading-non-reliance-snapshot.png", fullPage: true });
 });
 
 test("a matter can read an accepted Word agreement", async ({ page }) => {
@@ -181,12 +229,20 @@ test("amendments are sent in selection order without a user-confirmed chronology
   }));
   const posts: Array<{ baseDocumentId?: string; amendmentDocumentIds?: string[]; amendmentOrderConfirmed?: boolean }> = [];
   await page.route(`**/api/matters/${matterId}/documents`, route => route.fulfill({ json: { ok: true, documents } }));
+  await page.route(`**/api/matters/${matterId}/reading/snapshots`, route => route.fulfill({
+    json: { ok: true, relianceRecord: false, approval: false, disclaimer: "Saved reading snapshot — not an approval.", snapshots: [] },
+  }));
   await page.route(`**/api/matters/${matterId}/reading`, async route => {
     posts.push(route.request().postDataJSON());
     await route.fulfill({ json: {
       ok: true,
       relianceRecord: false,
       approval: false,
+      analysisId: "analysis-synthetic-order",
+      engineVersion: "contracttwin-test-1",
+      documentShas: [{ documentId: baseId, serverSha256: "a".repeat(64) }],
+      calendar: [],
+      exposure: { domains: [] },
       disclaimer: "This is a reading aid. It is not a legal conclusion.",
       notes: [],
       warnings: [],
@@ -228,6 +284,9 @@ test("an undated amendment and a tied date are shown with the stated reason", as
     id, filename, document_type, extraction_method: "PLAIN_TEXT", extraction_status: "EXTRACTED", integrity_status: "SERVER_VERIFIED", security_scan_status: "CLEAN", deletion_status: "ACTIVE", source_status: "EXECUTED",
   }));
   await page.route(`**/api/matters/${matterId}/documents`, route => route.fulfill({ json: { ok: true, documents } }));
+  await page.route(`**/api/matters/${matterId}/reading/snapshots`, route => route.fulfill({
+    json: { ok: true, relianceRecord: false, approval: false, disclaimer: "Saved reading snapshot — not an approval.", snapshots: [] },
+  }));
   await page.route(`**/api/matters/${matterId}/reading`, async route => {
     await route.fulfill({
       status: 400,

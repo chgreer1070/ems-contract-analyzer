@@ -1,7 +1,7 @@
 {
   "version": 3,
   "postgresMajor": 17,
-  "schemaDefinitionSha256": "38861cbf13655dc4ebc09e44a6f6eb4aceb57d4f2a9ef2e0454757d11646f1f7",
+  "schemaDefinitionSha256": "300650d8a0b3efdeb99b685b06c6f9c4c22433e031a46d1145c3005152330e24",
   "columns": [
     { "table": "agreement_versions", "name": "authoritative_economics_run_id", "type": "uuid", "nullable": true },
     { "table": "agreement_versions", "name": "authoritative_economics_selected_by", "type": "text", "nullable": true },
@@ -31,7 +31,12 @@
     { "table": "microsoft_account_oid_cutover", "name": "account_row_count", "type": "integer", "nullable": false },
     { "table": "microsoft_account_oid_cutover", "name": "rewritten_row_count", "type": "integer", "nullable": false },
     { "table": "microsoft_account_oid_cutover", "name": "mapping_sha256", "type": "text", "nullable": false },
-    { "table": "microsoft_account_oid_cutover", "name": "applied_at", "type": "timestamp with time zone", "nullable": false }
+    { "table": "microsoft_account_oid_cutover", "name": "applied_at", "type": "timestamp with time zone", "nullable": false },
+    { "table": "matter_reading_snapshots", "name": "snapshot_hash", "type": "text", "nullable": false },
+    { "table": "matter_reading_snapshots", "name": "reliance_record", "type": "boolean", "nullable": false },
+    { "table": "matter_reading_snapshots", "name": "approval", "type": "boolean", "nullable": false },
+    { "table": "matter_reading_snapshots", "name": "analysis_id", "type": "text", "nullable": false },
+    { "table": "matter_reading_snapshots", "name": "engine_version", "type": "text", "nullable": false }
   ],
   "rules": [],
   "triggers": [
@@ -105,7 +110,9 @@
     { "table": "term_dependencies", "name": "trg_suppress_duplicate_term_dependency", "function": "suppress_duplicate_term_dependency" },
     { "table": "validation_results", "name": "trg_validation_result_parent_open", "function": "enforce_open_validation_result_parent" },
     { "table": "validation_runs", "name": "trg_terminal_validation_result_manifest", "function": "enforce_terminal_validation_result_manifest" },
-    { "table": "validation_runs", "name": "trg_terminal_validation_runs_immutable", "function": "prevent_terminal_validation_run_mutation" }
+    { "table": "validation_runs", "name": "trg_terminal_validation_runs_immutable", "function": "prevent_terminal_validation_run_mutation" },
+    { "table": "matter_reading_snapshots", "name": "trg_matter_reading_snapshot_binding", "function": "enforce_matter_reading_snapshot_binding" },
+    { "table": "matter_reading_snapshots", "name": "trg_matter_reading_snapshots_append_only", "function": "enforce_matter_reading_snapshots_append_only" }
   ],
   "functions": [
     { "name": "canonical_jsonb_text", "identityArguments": "input_value jsonb", "result": "text", "volatility": "i" },
@@ -113,7 +120,9 @@
     { "name": "enforce_executive_summary_terminal_receipt", "identityArguments": "", "result": "trigger", "volatility": "v" },
     { "name": "enforce_processing_job_lease_fence", "identityArguments": "", "result": "trigger", "volatility": "v" },
     { "name": "executive_snapshot_receipt_verified", "identityArguments": "snapshot_id uuid", "result": "boolean", "volatility": "s" },
-    { "name": "lock_documents_for_legal_publication", "identityArguments": "source_documents uuid[]", "result": "void", "volatility": "v" }
+    { "name": "lock_documents_for_legal_publication", "identityArguments": "source_documents uuid[]", "result": "void", "volatility": "v" },
+    { "name": "enforce_matter_reading_snapshot_binding", "identityArguments": "", "result": "trigger", "volatility": "v" },
+    { "name": "enforce_matter_reading_snapshots_append_only", "identityArguments": "", "result": "trigger", "volatility": "v" }
   ],
   "constraints": [
     { "table": "agreement_versions", "name": "agreement_versions_authoritative_economics_required", "type": "c", "validated": false },
@@ -171,7 +180,12 @@
     { "table": "term_dependencies", "name": "term_dependencies_processing_job_id_fkey", "type": "f", "validated": true },
     { "table": "term_dependencies", "name": "term_dependencies_review_status_check", "type": "c", "validated": true },
     { "table": "validation_results", "name": "validation_results_validation_run_id_fkey", "type": "f", "validated": true },
-    { "table": "validation_runs", "name": "validation_runs_status_check", "type": "c", "validated": true }
+    { "table": "validation_runs", "name": "validation_runs_status_check", "type": "c", "validated": true },
+    { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_pkey", "type": "p", "validated": true },
+    { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_matter_id_fkey", "type": "f", "validated": true },
+    { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_reliance_record_check", "type": "c", "validated": true },
+    { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_approval_check", "type": "c", "validated": true },
+    { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_snapshot_hash_check", "type": "c", "validated": true }
   ],
   "indexes": [
     { "table": "agreement_versions", "name": "uq_one_approved_agreement_version_per_matter", "unique": true },
@@ -196,6 +210,8 @@
     { "table": "release_target_receipts", "name": "release_target_receipts_pkey", "unique": true },
     { "table": "microsoft_account_oid_cutover", "name": "microsoft_account_oid_cutover_pkey", "unique": true },
     { "table": "term_dependencies", "name": "uq_counsel_dependency_active", "unique": true },
-    { "table": "term_dependencies", "name": "uq_model_dependency_active_per_job", "unique": true }
+    { "table": "term_dependencies", "name": "uq_model_dependency_active_per_job", "unique": true },
+    { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_pkey", "unique": true },
+    { "table": "matter_reading_snapshots", "name": "idx_matter_reading_snapshots_matter_created", "unique": false }
   ]
 }
