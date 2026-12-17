@@ -1,7 +1,7 @@
 {
   "version": 3,
   "postgresMajor": 17,
-  "schemaDefinitionSha256": "896fc76de3cf7ee2891f744222883104b513b6927e56b07e4e0cf7ccd66707b9",
+  "schemaDefinitionSha256": "96632039d5279b748141afd265b6676bde9d7d691e2bc783c623bcc2ebf84ca3",
   "columns": [
     { "table": "agreement_versions", "name": "authoritative_economics_run_id", "type": "uuid", "nullable": true },
     { "table": "agreement_versions", "name": "authoritative_economics_selected_by", "type": "text", "nullable": true },
@@ -112,7 +112,8 @@
     { "table": "validation_runs", "name": "trg_terminal_validation_result_manifest", "function": "enforce_terminal_validation_result_manifest" },
     { "table": "validation_runs", "name": "trg_terminal_validation_runs_immutable", "function": "prevent_terminal_validation_run_mutation" },
     { "table": "matter_reading_snapshots", "name": "trg_matter_reading_snapshot_binding", "function": "enforce_matter_reading_snapshot_binding" },
-    { "table": "matter_reading_snapshots", "name": "trg_matter_reading_snapshots_append_only", "function": "enforce_matter_reading_snapshots_append_only" }
+    { "table": "matter_reading_snapshots", "name": "trg_matter_reading_snapshots_append_only", "function": "enforce_matter_reading_snapshots_append_only" },
+    { "table": "matter_reading_snapshots", "name": "trg_matter_reading_snapshots_no_truncate", "function": "prevent_matter_reading_snapshots_truncate" }
   ],
   "functions": [
     { "name": "canonical_jsonb_text", "identityArguments": "input_value jsonb", "result": "text", "volatility": "i" },
@@ -122,7 +123,8 @@
     { "name": "executive_snapshot_receipt_verified", "identityArguments": "snapshot_id uuid", "result": "boolean", "volatility": "s" },
     { "name": "lock_documents_for_legal_publication", "identityArguments": "source_documents uuid[]", "result": "void", "volatility": "v" },
     { "name": "enforce_matter_reading_snapshot_binding", "identityArguments": "", "result": "trigger", "volatility": "v" },
-    { "name": "enforce_matter_reading_snapshots_append_only", "identityArguments": "", "result": "trigger", "volatility": "v" }
+    { "name": "enforce_matter_reading_snapshots_append_only", "identityArguments": "", "result": "trigger", "volatility": "v" },
+    { "name": "prevent_matter_reading_snapshots_truncate", "identityArguments": "", "result": "trigger", "volatility": "v" }
   ],
   "constraints": [
     { "table": "agreement_versions", "name": "agreement_versions_authoritative_economics_required", "type": "c", "validated": false },

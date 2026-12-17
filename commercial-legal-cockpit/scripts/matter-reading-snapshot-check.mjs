@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
 import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
@@ -189,10 +188,18 @@ assert.throws(
   () => MatterReadingSnapshots.assertReadingBinding(matterId, forged, readingToken),
   (error) => error instanceof MatterReadingSnapshotError && /Reading binding does not match/i.test(error.message),
 );
-assert.notEqual(
-  createHmac("sha256", process.env.BETTER_AUTH_SECRET).update("not-canonical").digest("hex"),
-  readingToken,
+const forgedToken = MatterReadingSnapshots.signReadingBinding(matterId, forged);
+assert.notEqual(forgedToken, readingToken);
+assert.throws(
+  () => MatterReadingSnapshots.assertReadingBinding(matterId, accepted, forgedToken),
+  (error) => error instanceof MatterReadingSnapshotError && /Reading binding does not match/i.test(error.message),
 );
+assert.match(MatterReadingSnapshots.bindingSecret(), /./);
+process.env.READING_SNAPSHOT_BINDING_SECRET = "dedicated-reading-snapshot-binding-secret";
+process.env.BETTER_AUTH_SECRET = "short";
+assert.equal(MatterReadingSnapshots.bindingSecret(), "dedicated-reading-snapshot-binding-secret");
+delete process.env.READING_SNAPSHOT_BINDING_SECRET;
+process.env.BETTER_AUTH_SECRET = "matter-reading-snapshot-check-secret";
 
 const inserted = await MatterReadingSnapshots.insert(matterId, createdBy, accepted, createdAt);
 assert.equal(inserted.snapshot_hash, "c".repeat(64));
@@ -221,7 +228,11 @@ assert.match(readingRoute, /readingBindingToken/);
 
 const uiSource = readFileSync(join(root, "components/MatterDocumentReading.tsx"), "utf8");
 assert.match(uiSource, /readingGenerationRef/);
+assert.match(uiSource, /activeReadingAnalysisIdRef/);
 assert.match(uiSource, /generation !== readingGenerationRef\.current/);
+assert.match(uiSource, /activeReadingAnalysisIdRef\.current !== analysisId/);
+assert.match(uiSource, /finally \{\s*setSaveBusy\(false\);\s*\}/);
+assert.match(uiSource, /reading-snapshot-list-error/);
 assert.match(uiSource, /readingBindingToken:\s*reading\.readingBindingToken/);
 
 const playwrightConfig = readFileSync(join(root, "playwright.config.ts"), "utf8");
@@ -234,11 +245,16 @@ assert.match(schemaCheck, /enforce_matter_reading_snapshots_append_only/);
 
 function activeSql(sql) {
   return sql
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .split("\n")
     .map((line) => line.replace(/--.*$/, ""))
     .join("\n");
 }
+
+assert.equal(activeSql("-- keep me\r\nselect 1;\r\n"), "\nselect 1;\n");
+assert.doesNotMatch(activeSql("-- encode(digest(x))\r\n"), /digest\(/);
 
 const migration = readFileSync(join(root, "db/migrations/016_matter_reading_snapshots.sql"), "utf8");
 const migrationActive = activeSql(migration);
@@ -250,5 +266,8 @@ assert.match(migrationActive, /'createdBy',\s*new\.created_by/);
 assert.match(migrationActive, /'createdAt',\s*created_at_text/);
 assert.match(migrationActive, /exists\s*\(\s*select\s+1\s+from\s+public\.matters/);
 assert.match(migrationActive, /for each row execute function enforce_matter_reading_snapshot_binding\(/);
+assert.match(migrationActive, /before truncate on matter_reading_snapshots/);
+assert.match(migrationActive, /prevent_matter_reading_snapshots_truncate\(/);
+assert.match(migrationActive, /on delete cascade/);
 
 console.log("PASS matter reading snapshot hash binding, provenance, and non-reliance guards");
