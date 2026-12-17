@@ -271,12 +271,17 @@ const { POST: postDeadlines } = load('app/api/matters/[id]/reading/deadlines/rou
   '@/lib/safeErrors': { internalErrorResponse: error => { throw error; } },
   '@vercel/blob': { get: async path => ({ statusCode: 200, stream: new Response(texts[path] + (tamper ? 'tampered' : '')).body }) },
   '@/lib/contracttwinCoreClient': { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => {
-    const raw = execFileSync('python', ['-c', `import json,sys
+    const raw = execFileSync(pythonBin, ['-c', `import json,sys
 from contracttwin.models import AgreementInput
 from contracttwin.pipeline import AnalysisRequest,analyze
 x=AgreementInput.model_validate(json.load(sys.stdin))
-r=analyze(AnalysisRequest(base_name=x.base.name,base_text=x.base.text,base_filename=x.base.filename,amendments=[(a.name,a.text,a.effective_date) for a in x.amendments],amendment_filenames=[a.filename for a in x.amendments]))
-print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8' });
+try:
+    r=analyze(AnalysisRequest(base_name=x.base.name,base_text=x.base.text,base_filename=x.base.filename,amendments=[(a.name,a.text,a.effective_date) for a in x.amendments],amendment_filenames=[a.filename for a in x.amendments]))
+except ValueError as exc:
+    print('REFUSAL:' + str(exc))
+else:
+    print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8', env: pythonEnv });
+    if (raw.startsWith('REFUSAL:')) throw new ContractTwinRequestError(raw.slice('REFUSAL:'.length).trim(), 400);
     return JSON.parse(raw);
   } },
 });

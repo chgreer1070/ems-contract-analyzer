@@ -136,14 +136,22 @@ async function readJsonBody<T>(response: Response): Promise<T> {
       response.status,
     );
   }
+  let parsed: unknown;
   try {
-    return JSON.parse(raw) as T;
+    parsed = JSON.parse(raw) as unknown;
   } catch {
     throw new ContractTwinRequestError(
       `ContractTwin reading service returned a non-JSON response (${response.status}).`,
       response.status >= 400 ? response.status : 502,
     );
   }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ContractTwinRequestError(
+      `ContractTwin reading service returned an invalid JSON response (${response.status}).`,
+      response.status >= 400 ? response.status : 502,
+    );
+  }
+  return parsed as T;
 }
 
 /** Thin helpers for the separate Python reading service. Not on the legal-reliance path. */

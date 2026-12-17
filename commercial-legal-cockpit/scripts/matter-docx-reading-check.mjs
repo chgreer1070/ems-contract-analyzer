@@ -130,34 +130,40 @@ async function extractMatterDocxOperativeText({ filename, bytes, mimeType, extra
   const result = pythonExtract(filename, bytes);
   if (!result.ok) throw new ContractTwinRequestError(result.error, 400);
   const normalize = (value) => value.replace(/\s+/g, " ").trim();
-  const remote = normalize(result.body.text);
-  for (const item of packageCheck.docxEvidence.comments) {
-    const commentText = normalize(item.text);
-    if (commentText && remote.includes(commentText)) {
-      throw new helpers.MatterReadingError(`${filename} returned comment text on the operative agreement path.`, 409);
-    }
-  }
   const bodyParagraphs = packageCheck.docxEvidence.stories
     .filter((story) => story.kind === "body")
     .flatMap((story) => story.paragraphs)
     .map((paragraph) => normalize(paragraph.proposedText))
-    .filter((paragraph) => paragraph.length >= 12);
+    .filter((paragraph) => paragraph.length > 0);
   if (bodyParagraphs.length === 0) {
     throw new helpers.MatterReadingError(`${filename} has no readable body text for verification.`, 409);
   }
+  const remote = normalize(result.body.text);
+  const expectedBody = bodyParagraphs.join("\n");
+  let cursor = 0;
   for (const paragraph of bodyParagraphs) {
-    if (!remote.includes(paragraph)) {
+    const index = remote.indexOf(paragraph, cursor);
+    if (index === -1) {
       throw new helpers.MatterReadingError(
         `${filename} remote extraction does not match the verified Word package body text.`,
         409,
       );
     }
+    cursor = index + paragraph.length;
+  }
+  for (const item of packageCheck.docxEvidence.comments) {
+    const commentText = normalize(item.text);
+    if (!commentText) continue;
+    if (expectedBody.includes(commentText)) continue;
+    if (remote.includes(commentText)) {
+      throw new helpers.MatterReadingError(`${filename} returned comment text on the operative agreement path.`, 409);
+    }
   }
   const warnings = [];
   if (result.body.revisions.length > 0 || result.body.annotations.length > 0) {
-    warnings.push(`${filename}: Comments and tracked changes stay off the operative agreement path.`);
+    warnings.push("Comments and tracked changes stay off the operative agreement path.");
   }
-  warnings.push(...result.body.warnings.map((warning) => `${filename}: ${warning}`));
+  warnings.push(...result.body.warnings);
   return { text: result.body.text, warnings };
 }
 
@@ -319,6 +325,47 @@ assert.doesNotMatch(result.body.notes.concat(result.body.warnings).join("\n"), /
 assert.match(result.body.notes.concat(result.body.warnings).join("\n"), /Comments and tracked changes stay off the operative agreement path/);
 console.log("PASS comments and redlines stay off the operative agreement path");
 
+// Short reviewer comments that also appear in the body must not 409 as "leaks".
+const shortCommentBytes = await fixture({
+  body: p(
+    text("1.1 Payment. Customer shall pay each undisputed invoice within thirty (30) days after the invoice date.") +
+      '<w:commentRangeStart w:id="0"/>' +
+      text(" Section a stays operative.") +
+      '<w:commentRangeEnd w:id="0"/>' +
+      '<w:r><w:commentReference w:id="0"/></w:r>' +
+      '<w:commentRangeStart w:id="1"/>' +
+      text(" Keep clause 1.") +
+      '<w:commentRangeEnd w:id="1"/>' +
+      '<w:r><w:commentReference w:id="1"/></w:r>',
+  ),
+  parts: {
+    "word/comments.xml": {
+      kind: "comments",
+      xml: story("comments", comment("0", "a") + comment("1", "1")),
+    },
+  },
+});
+const shortCommentPackage = extractDocx(shortCommentBytes);
+assert.equal(shortCommentPackage.evidence.analysisEligible, true, JSON.stringify(shortCommentPackage.evidence.issues));
+assert.ok(shortCommentPackage.evidence.comments.some((item) => item.text === "a"));
+assert.ok(shortCommentPackage.evidence.comments.some((item) => item.text === "1"));
+putDocx("short-comment-msa.docx", shortCommentBytes);
+result = await readMatter();
+assert.equal(result.status, 200, JSON.stringify(result.body));
+assert.equal(result.body.ok, true);
+assert.match(result.body.notes.concat(result.body.warnings).join("\n"), /Comments and tracked changes stay off the operative agreement path/);
+assert.ok(
+  result.body.facts.some((fact) =>
+    fact.citations.some((citation) =>
+      /1\.1 Payment\. Customer shall pay each undisputed invoice within thirty \(30\) days after the invoice date/.test(
+        citation.quote,
+      ),
+    ),
+  ),
+  JSON.stringify(result.body.facts),
+);
+console.log("PASS short comments that also appear in body text do not false-positive as leaks");
+
 // (3) Fail-closed on unsupported / ambiguous DOCX
 const ambiguousBytes = await fixture({
   body: p(revision("ins", "8", "Synthetic A", "One clause") + revision("ins", "8", "Synthetic B", "Another clause")),
@@ -339,5 +386,50 @@ result = await readMatter();
 assert.equal(result.status, 409);
 assert.equal(result.body.ok, false);
 console.log("PASS fail-closed corrupted DOCX");
+
+// Null / non-object JSON from a 200 extract response must become a service error.
+const { ContractTwinCoreClient: LiveCoreClient, ContractTwinRequestError: LiveRequestError } = load(
+  "lib/contracttwinCoreClient.ts",
+  {},
+);
+await assert.rejects(
+  () =>
+    LiveCoreClient.extractDocumentText(
+      "http://unused.test",
+      { filename: "null.docx", bytes: new Uint8Array([1, 2, 3]), mimeType: DOCX_MIME },
+      {
+        apiKey: "synthetic-test",
+        fetchImpl: async () =>
+          new Response("null", {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      },
+    ),
+  (error) =>
+    error instanceof LiveRequestError &&
+    error.status === 502 &&
+    /invalid JSON response/i.test(error.message),
+);
+await assert.rejects(
+  () =>
+    LiveCoreClient.extractDocumentText(
+      "http://unused.test",
+      { filename: "array.docx", bytes: new Uint8Array([1, 2, 3]), mimeType: DOCX_MIME },
+      {
+        apiKey: "synthetic-test",
+        fetchImpl: async () =>
+          new Response("[]", {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      },
+    ),
+  (error) =>
+    error instanceof LiveRequestError &&
+    error.status === 502 &&
+    /invalid JSON response/i.test(error.message),
+);
+console.log("PASS null/non-object extract JSON becomes a clear service error");
 
 console.log("Matter DOCX reading checks passed.");

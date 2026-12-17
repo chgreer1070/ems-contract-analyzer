@@ -9,11 +9,29 @@ from docx import Document
 from fastapi.testclient import TestClient
 
 from contracttwin.api import app
-from contracttwin.ingest import IngestError, extract_upload
+from contracttwin.ingest import MAX_UPLOAD_BYTES, IngestError, extract_upload
 
 from .conftest import API_HEADERS, FIXTURES, read_fixture
 
+# Keep extract/read caps aligned with the cockpit document upload ceiling.
+COCKPIT_MAX_UPLOAD_BYTES = 75 * 1024 * 1024
+
 client = TestClient(app, headers=API_HEADERS)
+
+
+def test_upload_byte_limit_matches_cockpit_ceiling() -> None:
+    assert MAX_UPLOAD_BYTES == COCKPIT_MAX_UPLOAD_BYTES
+
+
+def test_oversized_docx_is_refused_at_extract() -> None:
+    payload = b"PK" + (b"x" * MAX_UPLOAD_BYTES)
+    try:
+        extract_upload("too-large.docx", payload)
+    except IngestError as exc:
+        assert "larger than" in str(exc)
+        assert str(MAX_UPLOAD_BYTES) in str(exc)
+    else:
+        raise AssertionError("expected oversized DOCX to be refused")
 
 
 def test_word_round_trip_keeps_the_amendment_result() -> None:

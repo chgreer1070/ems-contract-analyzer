@@ -522,8 +522,30 @@ def _outside_story_warnings(package: ZipFile) -> list[str]:
 
 
 def _story_has_readable_words(root) -> bool:
+    """True when the story has words that are not PAGE/NUMPAGES field results."""
+
+    skip_field_result = False
+    page_number_field = False
     for item in root.iter():
+        if item.tag == f"{WORD_NAMESPACE}fldChar":
+            kind = _word_attr(item, "fldCharType")
+            if kind == "begin":
+                page_number_field = False
+                skip_field_result = False
+            elif kind == "separate":
+                skip_field_result = page_number_field
+            elif kind == "end":
+                page_number_field = False
+                skip_field_result = False
+            continue
+        if item.tag == f"{WORD_NAMESPACE}instrText":
+            instruction = f"{item.text or ''}{item.tail or ''}"
+            if re.search(r"\b(?:PAGE|NUMPAGES)\b", instruction, re.IGNORECASE):
+                page_number_field = True
+            continue
         if item.tag not in {f"{WORD_NAMESPACE}t", f"{WORD_NAMESPACE}delText"}:
+            continue
+        if skip_field_result:
             continue
         if (item.text or "").strip() or (item.tail or "").strip():
             return True

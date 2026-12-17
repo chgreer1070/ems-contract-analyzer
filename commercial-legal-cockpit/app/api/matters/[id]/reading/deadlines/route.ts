@@ -104,7 +104,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           apiKey,
         });
         operativeText = extracted.text;
-        extractionWarnings.push(...extracted.warnings);
+        extractionWarnings.push(...extracted.warnings.map((warning) => `${document.filename}: ${warning}`));
       } else {
         const extracted = await extractDocument(bytes, document.mime_type);
         if (extracted.method !== document.extraction_method || extracted.canonicalText === undefined) {
