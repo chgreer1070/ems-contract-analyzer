@@ -60,8 +60,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     }
     const { id } = await context.params;
     const principal = await requireMatterAccess(request, id, "EDIT");
-    const payload = MatterReadingSnapshots.assertPayload(await readBody(request));
-    await MatterReadingSnapshots.assertDocumentsBelongToMatter(id, payload.documentShas);
+    const body = await readBody(request);
+    const payload = MatterReadingSnapshots.assertPayload(body);
+    const readingBindingToken = MatterReadingSnapshots.assertReadingBindingToken(body);
+    MatterReadingSnapshots.assertReadingBinding(id, payload, readingBindingToken);
     const row = await MatterReadingSnapshots.insert(id, principal.userId, payload);
     return Response.json({
       ok: true,

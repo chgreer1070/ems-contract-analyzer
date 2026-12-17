@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { readingFactLabel } from "@/lib/matterDocumentReading.mjs";
 
 type StoredDocument = {
@@ -62,6 +62,7 @@ type ReadingResponse = {
   documentShas: Array<{ documentId: string; serverSha256: string }>;
   calendar: unknown[];
   exposure: Record<string, unknown>;
+  readingBindingToken: string;
 };
 
 type SavedReadingSnapshot = {
@@ -208,6 +209,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [deadlinesReading, setDeadlinesReading] = useState<DeadlinesResponse | null>(null);
+  const readingGenerationRef = useRef(0);
   const busy = busyTarget !== null;
 
   useEffect(() => {
@@ -241,6 +243,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const wordFiles = (documents ?? []).filter((document) => document.extraction_method === "DOCX_OOXML_EVIDENCE");
 
   async function readDocuments() {
+    const generation = ++readingGenerationRef.current;
     setBusyTarget("reading");
     setError(null);
     setReading(null);
@@ -254,15 +257,18 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       });
       const body = (await response.json()) as ReadingResponse & { error?: string };
       if (!response.ok) throw new Error(body.error || "The matter reading could not be completed.");
+      if (generation !== readingGenerationRef.current) return;
       setReading(body);
     } catch (reason: unknown) {
+      if (generation !== readingGenerationRef.current) return;
       setError(reason instanceof Error ? reason.message : "The matter reading could not be completed.");
     } finally {
-      setBusyTarget(null);
+      if (generation === readingGenerationRef.current) setBusyTarget(null);
     }
   }
 
   async function readDeadlines() {
+    readingGenerationRef.current += 1;
     setBusyTarget("deadlines");
     setError(null);
     setReading(null);
@@ -286,6 +292,8 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
 
   async function saveSnapshot() {
     if (!reading) return;
+    const generation = readingGenerationRef.current;
+    const analysisId = reading.analysisId;
     setSaveBusy(true);
     setSaveNote(null);
     setError(null);
@@ -300,6 +308,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
           facts: reading.facts,
           calendar: reading.calendar,
           exposure: reading.exposure,
+          readingBindingToken: reading.readingBindingToken,
           relianceRecord: false,
           approval: false,
         }),
@@ -307,11 +316,15 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       const body = (await response.json()) as { error?: string; snapshot?: SavedReadingSnapshot; disclaimer?: string };
       if (!response.ok) throw new Error(body.error || "The reading snapshot could not be saved.");
       if (body.snapshot) setSnapshots((current) => [body.snapshot!, ...current.filter((row) => row.id !== body.snapshot!.id)]);
+      // Do not mark a newer unread reading as saved when this request is stale.
+      if (generation !== readingGenerationRef.current) return;
+      if (!reading || reading.analysisId !== analysisId) return;
       setSaveNote(body.disclaimer || "Saved reading snapshot — not an approval.");
     } catch (reason: unknown) {
+      if (generation !== readingGenerationRef.current) return;
       setError(reason instanceof Error ? reason.message : "The reading snapshot could not be saved.");
     } finally {
-      setSaveBusy(false);
+      if (generation === readingGenerationRef.current) setSaveBusy(false);
     }
   }
 

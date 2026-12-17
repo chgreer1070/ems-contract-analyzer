@@ -67,6 +67,7 @@ test("a matter reads its own text and keeps Word comments off the agreement path
     const body = route.request().postDataJSON() as Record<string, unknown>;
     expect(body.relianceRecord).toBe(false);
     expect(body.approval).toBe(false);
+    expect(body.readingBindingToken).toBe("e".repeat(64));
     const snapshot = {
       id: "00000000-0000-4000-8000-0000000000s1",
       analysisId: body.analysisId,
@@ -100,6 +101,7 @@ test("a matter reads its own text and keeps Word comments off the agreement path
         analysisId: "analysis-synthetic-harborline",
         engineVersion: "contracttwin-test-1",
         documentShas: [{ documentId: baseId, serverSha256: "a".repeat(64) }],
+        readingBindingToken: "e".repeat(64),
         calendar: [],
         exposure: { domains: [] },
         disclaimer: "This is a reading aid. It is not a legal conclusion.",

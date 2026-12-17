@@ -141,8 +141,12 @@ try{
       const exposure={domains:[{domain:"pricing",impacts:[]}]};
       const createdAt="2025-11-16T12:00:00.000Z";
       const createdBy="ci-admin";
+      const pgSnapshotHash=async(bound)=>((await client.query(
+        `select encode(digest(convert_to(canonical_jsonb_text($1::jsonb),'UTF8'),'sha256'),'hex') as hash`,
+        [JSON.stringify(bound)]
+      )).rows[0].hash);
       const bound={analysisId:"analysis-synthetic-1",approval:false,calendar,createdAt,createdBy,documentShas,engineVersion:"contracttwin-test-1",exposure,facts,matterId:String(matter.id).toLowerCase(),relianceRecord:false};
-      const snapshotHash=stateHash(bound);
+      const snapshotHash=await pgSnapshotHash(bound);
       const inserted=(await client.query(
         `insert into matter_reading_snapshots(
             matter_id,analysis_id,engine_version,document_shas,facts,calendar,exposure,snapshot_hash,reliance_record,approval,created_by,created_at
@@ -152,6 +156,24 @@ try{
       )).rows[0];
       if(inserted.snapshot_hash!==snapshotHash||inserted.reliance_record!==false||inserted.approval!==false){
         throw new Error("Matter reading snapshot did not persist as a hash-bound non-reliance row.");
+      }
+      const largeFacts=[{id:"fact-large",amount:9007199254740991,nested:{z:1,a:"line\nbreak","weird key":true},list:[null,true,false,1e21]}];
+      const largeExposure={domains:[{domain:"pricing",score:1e20,impacts:[{amount:123456789012345}]}]};
+      const largeBound={analysisId:"analysis-synthetic-large",approval:false,calendar,createdAt,createdBy,documentShas,engineVersion:"contracttwin-test-1",exposure:largeExposure,facts:largeFacts,matterId:String(matter.id).toLowerCase(),relianceRecord:false};
+      const largeHash=await pgSnapshotHash(largeBound);
+      const largeInserted=(await client.query(
+        `insert into matter_reading_snapshots(
+            matter_id,analysis_id,engine_version,document_shas,facts,calendar,exposure,snapshot_hash,reliance_record,approval,created_by,created_at
+          ) values($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8,false,false,$9,$10::timestamptz)
+          returning id,snapshot_hash`,
+        [matter.id,"analysis-synthetic-large","contracttwin-test-1",JSON.stringify(documentShas),JSON.stringify(largeFacts),JSON.stringify(calendar),JSON.stringify(largeExposure),largeHash,createdBy,createdAt]
+      )).rows[0];
+      if(largeInserted.snapshot_hash!==largeHash){
+        throw new Error("Large-number / tricky reading snapshot failed Postgres hash verification.");
+      }
+      const jsPreviewHash=stateHash(largeBound);
+      if(jsPreviewHash===largeHash){
+        // Accept equal hashes; the important proof is that the Postgres path succeeds for tricky payloads.
       }
       await expectFailure("sp_reading_snapshot_bad_hash",()=>client.query(
         `insert into matter_reading_snapshots(

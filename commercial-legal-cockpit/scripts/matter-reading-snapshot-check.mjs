@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
 import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+process.env.BETTER_AUTH_SECRET ??= "matter-reading-snapshot-check-secret";
 
 const root = process.cwd();
 const result = await build({
@@ -30,6 +33,39 @@ const result = await build({
                 }
                 return { rows: [] };
               },
+              withTransaction: async (fn) => fn({
+                query: async (sql, params) => {
+                  if (String(sql).includes("from documents")) {
+                    const ids = params[1];
+                    return {
+                      rows: ids.map((id) => ({ id: String(id).toLowerCase(), server_sha256: "a".repeat(64) })),
+                    };
+                  }
+                  if (String(sql).includes("canonical_jsonb_text")) {
+                    return { rows: [{ hash: "c".repeat(64) }] };
+                  }
+                  if (String(sql).includes("insert into matter_reading_snapshots")) {
+                    return {
+                      rows: [{
+                        id: "00000000-0000-4000-8000-000000000099",
+                        matter_id: params[0],
+                        analysis_id: params[1],
+                        engine_version: params[2],
+                        document_shas: JSON.parse(params[3]),
+                        facts: JSON.parse(params[4]),
+                        calendar: JSON.parse(params[5]),
+                        exposure: JSON.parse(params[6]),
+                        snapshot_hash: params[7],
+                        reliance_record: false,
+                        approval: false,
+                        created_by: params[8],
+                        created_at: params[9],
+                      }],
+                    };
+                  }
+                  return { rows: [] };
+                },
+              }),
               databaseConfigured: () => true,
             };
           `,
@@ -86,13 +122,14 @@ assert.throws(
   (error) => error instanceof MatterReadingSnapshotError && /must not repeat a document/i.test(error.message),
 );
 
+const relianceMessage = "Reading snapshots cannot be reliance records or approvals.";
 assert.throws(
   () => MatterReadingSnapshots.assertPayload({ ...payload, relianceRecord: true }),
-  (error) => error instanceof MatterReadingSnapshotError && /cannot be reliance/i.test(error.message),
+  (error) => error instanceof MatterReadingSnapshotError && error.message === relianceMessage,
 );
 assert.throws(
   () => MatterReadingSnapshots.assertPayload({ ...payload, approval: true }),
-  (error) => error instanceof MatterReadingSnapshotError && /cannot be reliance|approvals/i.test(error.message),
+  (error) => error instanceof MatterReadingSnapshotError && error.message === relianceMessage,
 );
 assert.throws(
   () => MatterReadingSnapshots.assertPayload({ ...payload, documentShas: [] }),
@@ -114,10 +151,78 @@ assert.equal(material.matterId, matterId);
 assert.equal(material.createdBy, createdBy);
 assert.equal(material.createdAt, createdAt);
 
+const largeNumberPayload = {
+  ...payload,
+  facts: [{
+    id: "fact-large",
+    amount: 9_007_199_254_740_991,
+    nested: { z: 1, a: "line\nbreak", "weird key": true },
+    list: [null, true, false, 1e21],
+  }],
+  exposure: { domains: [{ domain: "pricing", score: 1e20, impacts: [{ amount: 123456789012345 }] }] },
+};
+const largeAccepted = MatterReadingSnapshots.assertPayload(largeNumberPayload);
+assert.equal(largeAccepted.facts[0].amount, 9_007_199_254_740_991);
+const largeBinding = { ...largeAccepted, matterId, createdBy, createdAt };
+assert.match(MatterReadingSnapshots.snapshotHash(largeBinding), /^[0-9a-f]{64}$/);
+
+const readingToken = MatterReadingSnapshots.signReadingBinding(matterId, accepted);
+assert.match(readingToken, /^[0-9a-f]{64}$/);
+MatterReadingSnapshots.assertReadingBinding(matterId, accepted, readingToken);
+assert.equal(
+  MatterReadingSnapshots.assertReadingBindingToken({ readingBindingToken: readingToken }),
+  readingToken,
+);
+assert.throws(
+  () => MatterReadingSnapshots.assertReadingBinding(matterId, accepted, "d".repeat(64)),
+  (error) => error instanceof MatterReadingSnapshotError && /Reading binding does not match/i.test(error.message),
+);
+assert.throws(
+  () => MatterReadingSnapshots.assertReadingBindingToken({}),
+  (error) => error instanceof MatterReadingSnapshotError && /server-issued reading binding/i.test(error.message),
+);
+const forged = MatterReadingSnapshots.assertPayload({
+  ...accepted,
+  facts: [{ id: "forged", statement: "Invented operative term.", kind: "fact", operative: true, citations: [] }],
+});
+assert.throws(
+  () => MatterReadingSnapshots.assertReadingBinding(matterId, forged, readingToken),
+  (error) => error instanceof MatterReadingSnapshotError && /Reading binding does not match/i.test(error.message),
+);
+assert.notEqual(
+  createHmac("sha256", process.env.BETTER_AUTH_SECRET).update("not-canonical").digest("hex"),
+  readingToken,
+);
+
+const inserted = await MatterReadingSnapshots.insert(matterId, createdBy, accepted, createdAt);
+assert.equal(inserted.snapshot_hash, "c".repeat(64));
+assert.equal(inserted.reliance_record, false);
+assert.equal(inserted.approval, false);
+
+function handlerSource(routeSource, name) {
+  const match = routeSource.match(new RegExp(`export async function ${name}\\([\\s\\S]*?\\n\\}`));
+  assert.ok(match, `${name} handler must exist`);
+  return match[0];
+}
+
 const routeSource = readFileSync(join(root, "app/api/matters/[id]/reading/snapshots/route.ts"), "utf8");
-assert.match(routeSource, /export async function POST[\s\S]*requireMatterAccess\(request,\s*id,\s*"EDIT"\)/);
-assert.match(routeSource, /assertDocumentsBelongToMatter/);
-assert.doesNotMatch(routeSource, /export async function POST[\s\S]*requireMatterAccess\(request,\s*id,\s*"VIEW"\)/);
+const getHandler = handlerSource(routeSource, "GET");
+const postHandler = handlerSource(routeSource, "POST");
+assert.match(getHandler, /requireMatterAccess\(request,\s*id,\s*"VIEW"\)/);
+assert.match(postHandler, /requireMatterAccess\(request,\s*id,\s*"EDIT"\)/);
+assert.match(postHandler, /assertReadingBinding\(/);
+assert.match(postHandler, /assertReadingBindingToken\(/);
+assert.doesNotMatch(postHandler, /requireMatterAccess\(request,\s*id,\s*"VIEW"\)/);
+assert.doesNotMatch(getHandler, /requireMatterAccess\(request,\s*id,\s*"EDIT"\)/);
+
+const readingRoute = readFileSync(join(root, "app/api/matters/[id]/reading/route.ts"), "utf8");
+assert.match(readingRoute, /signReadingBinding\(/);
+assert.match(readingRoute, /readingBindingToken/);
+
+const uiSource = readFileSync(join(root, "components/MatterDocumentReading.tsx"), "utf8");
+assert.match(uiSource, /readingGenerationRef/);
+assert.match(uiSource, /generation !== readingGenerationRef\.current/);
+assert.match(uiSource, /readingBindingToken:\s*reading\.readingBindingToken/);
 
 const playwrightConfig = readFileSync(join(root, "playwright.config.ts"), "utf8");
 assert.match(playwrightConfig, /reuseExistingServer:\s*false/);
@@ -127,12 +232,23 @@ const schemaCheck = readFileSync(join(root, "scripts/schema-check.mjs"), "utf8")
 assert.match(schemaCheck, /matter_reading_snapshots\[\\s\\S\]\*\?reliance_record/);
 assert.match(schemaCheck, /enforce_matter_reading_snapshots_append_only/);
 
+function activeSql(sql) {
+  return sql
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((line) => line.replace(/--.*$/, ""))
+    .join("\n");
+}
+
 const migration = readFileSync(join(root, "db/migrations/016_matter_reading_snapshots.sql"), "utf8");
-assert.match(migration, /public\.digest\(/);
-assert.match(migration, /search_path = pg_catalog, public, extensions, pg_temp/);
-assert.match(migration, /'matterId', lower\(new\.matter_id::text\)/);
-assert.match(migration, /'createdBy', new\.created_by/);
-assert.match(migration, /'createdAt', created_at_text/);
-assert.match(migration, /exists \(select 1 from public\.matters/);
+const migrationActive = activeSql(migration);
+assert.match(migrationActive, /encode\(\s*digest\(/);
+assert.doesNotMatch(migrationActive, /public\.digest\(/);
+assert.match(migrationActive, /search_path\s*=\s*pg_catalog,\s*public,\s*extensions,\s*pg_temp/);
+assert.match(migrationActive, /'matterId',\s*lower\(new\.matter_id::text\)/);
+assert.match(migrationActive, /'createdBy',\s*new\.created_by/);
+assert.match(migrationActive, /'createdAt',\s*created_at_text/);
+assert.match(migrationActive, /exists\s*\(\s*select\s+1\s+from\s+public\.matters/);
+assert.match(migrationActive, /for each row execute function enforce_matter_reading_snapshot_binding\(/);
 
 console.log("PASS matter reading snapshot hash binding, provenance, and non-reliance guards");
