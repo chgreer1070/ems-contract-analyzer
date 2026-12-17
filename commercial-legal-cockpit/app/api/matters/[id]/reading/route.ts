@@ -166,10 +166,18 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const facts = projectReadingFacts(analysis, reading.documents);
     const deadlines = projectReadingDeadlines(analysis, reading.documents);
     if (!facts.some(fact => fact.citations.some(citation => citation.quote.trim()))) reading.notes.push("The reading did not include a cited sentence. No operative conclusion can be drawn.");
+    const documentShas = ids.map((documentId) => {
+      const document = stored.rows.find((row) => row.id === documentId);
+      if (!document?.server_sha256) throw new MatterReadingError("A selected document is missing its verified hash.", 409);
+      return { documentId, serverSha256: document.server_sha256.toLowerCase() };
+    });
     return Response.json({
       ok: true,
       relianceRecord: false,
       approval: false,
+      analysisId: analysis.analysis_id,
+      engineVersion: analysis.engine_version,
+      documentShas,
       disclaimer: analysis.disclaimer,
       notes: [...reading.notes, ...extractionWarnings],
       warnings: analysis.warnings,
@@ -178,6 +186,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       facts,
       calendar: projectReadingCalendar(analysis, reading.documents),
       deadlines,
+      calendar: analysis.calendar.map((entry) => ({
+        ...entry,
+        citations: projectReadingCitations(entry.citations, reading.documents),
+      })),
+      exposure: analysis.exposure,
       impacts: analysis.exposure.domains.flatMap((domain) =>
         domain.impacts.map((impact) => ({
           domain: domain.domain,

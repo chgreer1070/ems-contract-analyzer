@@ -9,7 +9,8 @@ const required = [
   "decisions","economics_runs","audit_events","agreement_versions","agreement_version_documents","document_relations","contract_terms",
   "term_dependencies","processing_jobs","analysis_runs","validation_cases","validation_runs","validation_results","executive_snapshots",
   "legal_hold_events","purge_requests","api_rate_events","decision_conditions","app_user_capabilities","analysis_review_attestations","analysis_engine_policies",
-  "release_database_identity","release_database_external_identity","release_target_receipts","microsoft_account_oid_cutover"
+  "release_database_identity","release_database_external_identity","release_target_receipts","microsoft_account_oid_cutover",
+  "matter_reading_snapshots"
 ];
 const missing = required.filter((name) => !new RegExp(`create table(?: if not exists)?\\s+(?:public\\.)?${name}\\b`, "i").test(sql));
 const controls = [
@@ -71,6 +72,10 @@ const controls = [
   ,[/enforce_executive_snapshot_job_lineage/i,"authorized executive-snapshot generator lineage"]
   ,[/enforce_executive_summary_terminal_receipt/i,"terminal executive-summary receipt binding"]
   ,[/executive_snapshot_receipt_verified/i,"fail-closed snapshot receipt verification"]
+  ,[/trg_matter_reading_snapshots_append_only/i,"append-only matter reading snapshots"]
+  ,[/enforce_matter_reading_snapshot_binding/i,"hash-bound matter reading snapshot integrity"]
+  ,[/enforce_matter_reading_snapshots_append_only/i,"matter reading snapshots allow parent-matter cascade only"]
+  ,[/create table(?: if not exists)?\s+(?:public\.)?matter_reading_snapshots[\s\S]*?reliance_record\s+boolean\s+not null\s+default\s+false\s+check\s*\(\s*reliance_record\s*=\s*false\s*\)/i,"matter reading snapshots cannot be reliance records"]
 ].filter(([pattern]) => !pattern.test(sql)).map(([,label]) => label);
 if (missing.length || controls.length) {
   console.error("Schema check failed", { missingTables:missing, missingControls:controls });
