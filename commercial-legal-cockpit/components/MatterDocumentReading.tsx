@@ -190,10 +190,12 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [busyTarget, setBusyTarget] = useState<"reading" | "deadlines" | null>(null);
   const [reading, setReading] = useState<ReadingResponse | null>(null);
   const [snapshots, setSnapshots] = useState<SavedReadingSnapshot[]>([]);
+  const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [deadlinesReading, setDeadlinesReading] = useState<DeadlinesResponse | null>(null);
   const readingGenerationRef = useRef(0);
+  const activeReadingAnalysisIdRef = useRef<string | null>(null);
   const busy = busyTarget !== null;
 
   useEffect(() => {
@@ -207,14 +209,21 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       .catch((reason: unknown) => {
         if (!cancelled) setError(reason instanceof Error ? reason.message : "The matter documents could not be loaded.");
       });
+    setSnapshotsError(null);
     fetch(`/api/matters/${matterId}/reading/snapshots`, { cache: "no-store" })
       .then(async (response) => {
         const body = (await response.json()) as { error?: string; snapshots?: SavedReadingSnapshot[] };
-        if (!response.ok) return;
-        if (!cancelled) setSnapshots(body.snapshots ?? []);
+        if (!response.ok) throw new Error(body.error || "Saved reading snapshots could not be loaded.");
+        if (!cancelled) {
+          setSnapshotsError(null);
+          setSnapshots(body.snapshots ?? []);
+        }
       })
-      .catch(() => {
-        // Listing snapshots is optional chrome; reading still works without it.
+      .catch((reason: unknown) => {
+        if (!cancelled) {
+          setSnapshots([]);
+          setSnapshotsError(reason instanceof Error ? reason.message : "Saved reading snapshots could not be loaded.");
+        }
       });
     return () => {
       cancelled = true;
@@ -228,6 +237,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
 
   async function readDocuments() {
     const generation = ++readingGenerationRef.current;
+    activeReadingAnalysisIdRef.current = null;
     setBusyTarget("reading");
     setError(null);
     setReading(null);
@@ -242,6 +252,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       const body = (await response.json()) as ReadingResponse & { error?: string };
       if (!response.ok) throw new Error(body.error || "The matter reading could not be completed.");
       if (generation !== readingGenerationRef.current) return;
+      activeReadingAnalysisIdRef.current = body.analysisId;
       setReading(body);
     } catch (reason: unknown) {
       if (generation !== readingGenerationRef.current) return;
@@ -253,6 +264,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
 
   async function readDeadlines() {
     readingGenerationRef.current += 1;
+    activeReadingAnalysisIdRef.current = null;
     setBusyTarget("deadlines");
     setError(null);
     setReading(null);
@@ -299,16 +311,20 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       });
       const body = (await response.json()) as { error?: string; snapshot?: SavedReadingSnapshot; disclaimer?: string };
       if (!response.ok) throw new Error(body.error || "The reading snapshot could not be saved.");
-      if (body.snapshot) setSnapshots((current) => [body.snapshot!, ...current.filter((row) => row.id !== body.snapshot!.id)]);
-      // Do not mark a newer unread reading as saved when this request is stale.
+      if (body.snapshot) {
+        setSnapshotsError(null);
+        setSnapshots((current) => [body.snapshot!, ...current.filter((row) => row.id !== body.snapshot!.id)]);
+      }
+      // Compare against live refs so a newer read cannot inherit this save's "Saved" note.
       if (generation !== readingGenerationRef.current) return;
-      if (!reading || reading.analysisId !== analysisId) return;
+      if (activeReadingAnalysisIdRef.current !== analysisId) return;
       setSaveNote(body.disclaimer || "Saved reading snapshot — not an approval.");
     } catch (reason: unknown) {
       if (generation !== readingGenerationRef.current) return;
+      if (activeReadingAnalysisIdRef.current !== analysisId) return;
       setError(reason instanceof Error ? reason.message : "The reading snapshot could not be saved.");
     } finally {
-      if (generation === readingGenerationRef.current) setSaveBusy(false);
+      setSaveBusy(false);
     }
   }
 
@@ -337,7 +353,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 data-testid="reading-base"
                 disabled={busy}
                 value={baseId}
-                onChange={(event) => { setBaseId(event.target.value); setReading(null); setDeadlinesReading(null); setSaveNote(null); }}
+                onChange={(event) => { setBaseId(event.target.value); activeReadingAnalysisIdRef.current = null; setReading(null); setDeadlinesReading(null); setSaveNote(null); }}
                 style={{ display: "block", marginTop: 4, padding: 8, maxWidth: 480 }}
               >
                 <option value="">Choose a document</option>
@@ -358,6 +374,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                       disabled={busy}
                       checked={amendmentIds.includes(document.id)}
                       onChange={(event) => {
+                        activeReadingAnalysisIdRef.current = null;
                         setReading(null);
                         setDeadlinesReading(null);
                         setSaveNote(null);
@@ -470,7 +487,11 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
           <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".12em", color: "#607080" }}>
             SAVED READING SNAPSHOTS · NOT AN APPROVAL
           </div>
-          {snapshots.length === 0 ? (
+          {snapshotsError ? (
+            <p role="alert" data-testid="reading-snapshot-list-error" style={{ margin: "6px 0 0", color: "#8a1f11", fontSize: 13 }}>
+              {snapshotsError}
+            </p>
+          ) : snapshots.length === 0 ? (
             <p style={{ margin: "6px 0 0", color: "#3d4a55", fontSize: 13 }}>No non-reliance reading snapshots are saved on this matter yet.</p>
           ) : (
             <ul style={{ margin: "8px 0 0", paddingLeft: 18 }}>

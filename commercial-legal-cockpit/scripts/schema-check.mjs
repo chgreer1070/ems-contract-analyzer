@@ -73,8 +73,10 @@ const controls = [
   ,[/enforce_executive_summary_terminal_receipt/i,"terminal executive-summary receipt binding"]
   ,[/executive_snapshot_receipt_verified/i,"fail-closed snapshot receipt verification"]
   ,[/trg_matter_reading_snapshots_append_only/i,"append-only matter reading snapshots"]
+  ,[/trg_matter_reading_snapshots_no_truncate/i,"matter reading snapshots reject truncate"]
   ,[/enforce_matter_reading_snapshot_binding/i,"hash-bound matter reading snapshot integrity"]
   ,[/enforce_matter_reading_snapshots_append_only/i,"matter reading snapshots allow parent-matter cascade only"]
+  ,[/prevent_matter_reading_snapshots_truncate/i,"matter reading snapshots truncate guard"]
   ,[/create table(?: if not exists)?\s+(?:public\.)?matter_reading_snapshots[\s\S]*?reliance_record\s+boolean\s+not null\s+default\s+false\s+check\s*\(\s*reliance_record\s*=\s*false\s*\)/i,"matter reading snapshots cannot be reliance records"]
 ].filter(([pattern]) => !pattern.test(sql)).map(([,label]) => label);
 if (missing.length || controls.length) {

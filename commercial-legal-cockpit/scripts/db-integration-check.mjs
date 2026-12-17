@@ -180,15 +180,16 @@ try{
             matter_id,analysis_id,engine_version,document_shas,facts,calendar,exposure,snapshot_hash,reliance_record,approval,created_by,created_at
           ) values($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8,false,false,$9,$10::timestamptz)`,
         [matter.id,"analysis-synthetic-2","contracttwin-test-1",JSON.stringify(documentShas),JSON.stringify(facts),JSON.stringify(calendar),JSON.stringify(exposure),"c".repeat(64),createdBy,createdAt]
-      ),error=>String(error.message).toLowerCase().includes("hash"));
+      ),error=>/Matter reading snapshot hash does not match its bound payload/i.test(String(error.message)));
       await expectFailure("sp_reading_snapshot_reliance",()=>client.query(
         `insert into matter_reading_snapshots(
             matter_id,analysis_id,engine_version,document_shas,facts,calendar,exposure,snapshot_hash,reliance_record,approval,created_by,created_at
           ) values($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8,true,false,$9,$10::timestamptz)`,
         [matter.id,"analysis-synthetic-3","contracttwin-test-1",JSON.stringify(documentShas),JSON.stringify(facts),JSON.stringify(calendar),JSON.stringify(exposure),snapshotHash,createdBy,createdAt]
-      ),error=>/reliance|check/i.test(String(error.message)));
+      ),error=>/Matter reading snapshots cannot be reliance records or approvals/i.test(String(error.message)));
       await expectFailure("sp_reading_snapshot_update",()=>client.query("update matter_reading_snapshots set approval=true where id=$1",[inserted.id]),error=>String(error.message).toLowerCase().includes("append-only"));
       await expectFailure("sp_reading_snapshot_delete",()=>client.query("delete from matter_reading_snapshots where id=$1",[inserted.id]),error=>String(error.message).toLowerCase().includes("append-only"));
+      await expectFailure("sp_reading_snapshot_truncate",()=>client.query("truncate table matter_reading_snapshots"),error=>String(error.message).toLowerCase().includes("append-only"));
       await client.query("delete from matters where id=$1",[matter.id]);
       const remaining=(await client.query("select count(*)::int as n from matter_reading_snapshots where id=$1",[inserted.id])).rows[0];
       if(remaining.n!==0)throw new Error("Deleting a matter must cascade-remove its reading snapshots.");

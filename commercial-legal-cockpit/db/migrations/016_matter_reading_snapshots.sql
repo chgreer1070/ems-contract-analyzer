@@ -75,13 +75,21 @@ begin
     raise exception 'matter_reading_snapshots is append-only';
   end if;
   if tg_op = 'DELETE' then
-    -- Direct deletes are blocked. Parent-matter ON DELETE CASCADE is allowed once the matter row is gone.
+    -- Direct deletes are blocked. Parent-matter ON DELETE CASCADE is allowed once the matter row is gone
+    -- (same matter-scoped cleanup pattern as documents/findings and Graphify Review 1).
     if exists (select 1 from public.matters m where m.id = old.matter_id) then
       raise exception 'matter_reading_snapshots is append-only';
     end if;
     return old;
   end if;
   return null;
+end;
+$$ language plpgsql
+set search_path = pg_catalog, public, extensions, pg_temp;
+
+create or replace function prevent_matter_reading_snapshots_truncate() returns trigger as $$
+begin
+  raise exception 'matter_reading_snapshots is append-only';
 end;
 $$ language plpgsql
 set search_path = pg_catalog, public, extensions, pg_temp;
@@ -96,5 +104,11 @@ create trigger trg_matter_reading_snapshots_append_only
 before update or delete on matter_reading_snapshots
 for each row execute function enforce_matter_reading_snapshots_append_only();
 
+drop trigger if exists trg_matter_reading_snapshots_no_truncate on matter_reading_snapshots;
+create trigger trg_matter_reading_snapshots_no_truncate
+before truncate on matter_reading_snapshots
+for each statement execute function prevent_matter_reading_snapshots_truncate();
+
 revoke execute on function public.enforce_matter_reading_snapshot_binding() from public;
 revoke execute on function public.enforce_matter_reading_snapshots_append_only() from public;
+revoke execute on function public.prevent_matter_reading_snapshots_truncate() from public;

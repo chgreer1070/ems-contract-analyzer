@@ -69,11 +69,11 @@ export class MatterReadingSnapshots {
   }
 
   static bindingSecret(): string {
-    const secret = process.env.BETTER_AUTH_SECRET || process.env.READING_SNAPSHOT_BINDING_SECRET;
-    if (!secret || secret.length < 16) {
-      throw new MatterReadingSnapshotError("Reading snapshot binding is not configured.", 503);
-    }
-    return secret;
+    const dedicated = process.env.READING_SNAPSHOT_BINDING_SECRET;
+    if (dedicated && dedicated.length >= 16) return dedicated;
+    const fallback = process.env.BETTER_AUTH_SECRET;
+    if (fallback && fallback.length >= 16) return fallback;
+    throw new MatterReadingSnapshotError("Reading snapshot binding is not configured.", 503);
   }
 
   static readingBindingMaterial(matterId: string, payload: MatterReadingSnapshotPayload) {
