@@ -1,12 +1,18 @@
 /**
  * Synthetic-only Word reading checks for matter documents.
  * Covers: clean accepted DOCX, comments+redlines off the agreement path, fail-closed.
+ *
+ * Invokes ContractTwin Python through PYTHONPATH=../contracttwin/src so the package
+ * does not need to be installed globally (same cockpit-to-source pattern as the
+ * matter reading regressions).
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { comment, fixture, p, replacement, revision, story, text } from "../validation/docx/fixtures.mjs";
 import * as helpers from "../lib/matterDocumentReading.mjs";
@@ -16,9 +22,14 @@ const require = createRequire(import.meta.url);
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const baseId = "00000000-0000-4000-8000-0000000000d1";
 const realLoad = createTypeScriptLoader();
+const contracttwinSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../contracttwin/src");
+const pythonEnv = {
+  ...process.env,
+  PYTHONPATH: [contracttwinSrc, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+};
 
-function load(path, mocks) {
-  const code = ts.transpileModule(readFileSync(path, "utf8"), {
+function load(pathName, mocks) {
+  const code = ts.transpileModule(readFileSync(pathName, "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const module = { exports: {} };
@@ -35,7 +46,7 @@ const { extractDocument } = realLoad("lib/documentExtraction.ts");
 
 const pythonBin = (() => {
   try {
-    execFileSync("python", ["-V"], { stdio: "ignore" });
+    execFileSync("python", ["-V"], { stdio: "ignore", env: pythonEnv });
     return "python";
   } catch {
     return "python3";
@@ -62,7 +73,7 @@ else:
     }))`,
       filename,
     ],
-    { input: Buffer.from(bytes), encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+    { input: Buffer.from(bytes), encoding: "utf8", maxBuffer: 8 * 1024 * 1024, env: pythonEnv },
   );
   if (raw.startsWith("REFUSAL:")) return { ok: false, error: raw.slice("REFUSAL:".length).trim() };
   return { ok: true, body: JSON.parse(raw) };
@@ -127,7 +138,7 @@ except ValueError as exc:
 else:
     print(r.model_dump_json())`,
         ],
-        { input: JSON.stringify(body), encoding: "utf8" },
+        { input: JSON.stringify(body), encoding: "utf8", env: pythonEnv },
       );
       if (raw.startsWith("REFUSAL:")) throw new ContractTwinRequestError(raw.slice("REFUSAL:".length).trim(), 400);
       return JSON.parse(raw);
