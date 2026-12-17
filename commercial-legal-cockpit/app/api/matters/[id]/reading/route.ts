@@ -176,7 +176,16 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       ...entry,
       citations: projectReadingCitations(entry.citations, reading.documents),
     }));
-    const exposure = analysis.exposure;
+    const exposure = {
+      ...analysis.exposure,
+      domains: analysis.exposure.domains.map((domain) => ({
+        ...domain,
+        impacts: domain.impacts.map((impact) => ({
+          ...impact,
+          citations: projectReadingCitations(impact.citations, reading.documents),
+        })),
+      })),
+    };
     const readingBindingToken = MatterReadingSnapshots.signReadingBinding(id, {
       analysisId: analysis.analysis_id,
       engineVersion: analysis.engine_version,
@@ -202,7 +211,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       deadlines,
       calendar,
       exposure,
-      impacts: analysis.exposure.domains.flatMap((domain) =>
+      impacts: exposure.domains.flatMap((domain) =>
         domain.impacts.map((impact) => ({
           domain: domain.domain,
           area: impact.area,
@@ -210,7 +219,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           amount: impact.amount,
           determination: impact.determination,
           kind: impact.kind,
-          citations: projectReadingCitations(impact.citations, reading.documents),
+          citations: impact.citations,
           source_fact_ids: impact.source_fact_ids,
         })),
       ),

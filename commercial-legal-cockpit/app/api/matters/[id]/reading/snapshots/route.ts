@@ -6,7 +6,8 @@ import {
 } from "@/lib/matterReadingSnapshots";
 import { internalErrorResponse } from "@/lib/safeErrors";
 
-const BODY_LIMIT = 262_144;
+// Per-field caps allow up to 200 KiB each for facts, calendar, and exposure.
+const BODY_LIMIT = 786_432;
 
 async function readBody(request: Request): Promise<unknown> {
   const reader = request.body?.getReader();
@@ -14,12 +15,18 @@ async function readBody(request: Request): Promise<unknown> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   while (true) {
-    const { done, value } = await reader.read();
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch {
+      throw new MatterReadingSnapshotError("Request body could not be read.", 400);
+    }
+    const { done, value } = chunk;
     if (done) break;
     size += value.byteLength;
     if (size > BODY_LIMIT) {
       await reader.cancel();
-      throw new MatterReadingSnapshotError("Request exceeds 256 KiB.", 413);
+      throw new MatterReadingSnapshotError("Request exceeds 768 KiB.", 413);
     }
     chunks.push(value);
   }
@@ -32,11 +39,11 @@ async function readBody(request: Request): Promise<unknown> {
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
+    const { id } = await context.params;
+    await requireMatterAccess(request, id, "VIEW");
     if (!databaseConfigured()) {
       return Response.json({ ok: false, error: "Reading snapshots need the matter database." }, { status: 503 });
     }
-    const { id } = await context.params;
-    await requireMatterAccess(request, id, "VIEW");
     const snapshots = await MatterReadingSnapshots.listForMatter(id);
     return Response.json({
       ok: true,
@@ -55,11 +62,11 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
+    const { id } = await context.params;
+    const principal = await requireMatterAccess(request, id, "EDIT");
     if (!databaseConfigured()) {
       return Response.json({ ok: false, error: "Reading snapshots need the matter database." }, { status: 503 });
     }
-    const { id } = await context.params;
-    const principal = await requireMatterAccess(request, id, "EDIT");
     const body = await readBody(request);
     const payload = MatterReadingSnapshots.assertPayload(body);
     const readingBindingToken = MatterReadingSnapshots.assertReadingBindingToken(body);

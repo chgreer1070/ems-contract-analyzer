@@ -70,7 +70,15 @@ export class MatterReadingSnapshots {
 
   static bindingSecret(): string {
     const dedicated = process.env.READING_SNAPSHOT_BINDING_SECRET;
-    if (dedicated && dedicated.length >= 16) return dedicated;
+    if (dedicated !== undefined) {
+      if (dedicated.length < 16) {
+        throw new MatterReadingSnapshotError(
+          "READING_SNAPSHOT_BINDING_SECRET must be at least 16 characters.",
+          503,
+        );
+      }
+      return dedicated;
+    }
     const fallback = process.env.BETTER_AUTH_SECRET;
     if (fallback && fallback.length >= 16) return fallback;
     throw new MatterReadingSnapshotError("Reading snapshot binding is not configured.", 503);
