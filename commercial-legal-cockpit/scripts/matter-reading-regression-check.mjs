@@ -56,6 +56,11 @@ const { POST } = load('app/api/matters/[id]/reading/route.ts', {
   '@/lib/access': { accessErrorResponse: () => null, requireMatterAccess: async () => {} },
   '@/lib/db': { databaseConfigured: () => true, query: async (_sql, [_matter, ids]) => ({ rows: structuredClone(documents.filter(d => ids.includes(d.id))) }) },
   '@/lib/matterDocumentReading.mjs': helpers,
+  '@/lib/matterReadingSnapshots': {
+    MatterReadingSnapshots: {
+      signReadingBinding: () => 'a'.repeat(64),
+    },
+  },
   '@/lib/documentExtraction': { extractDocument },
   '@/lib/matterDocxOperativeText': {
     extractMatterDocxOperativeText: async () => {
@@ -97,6 +102,7 @@ let result = await read([aId, bId]);
 assert.equal(result.status, 200);
 assert.equal(result.body.relianceRecord, false);
 assert.equal(result.body.approval, false);
+assert.equal(result.body.readingBindingToken, 'a'.repeat(64));
 assert.deepEqual(operativeDays(result.body), [30]);
 assert.ok(result.body.facts.some(f => !f.operative && f.attributes.net_days === 20));
 assert.equal(result.body.operativeStatusUncertain, true);

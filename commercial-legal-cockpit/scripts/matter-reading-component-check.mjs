@@ -11,7 +11,8 @@ try {
  await page.route('http://reading.test/**', async route => {
   const url = route.request().url();
   if (url.endsWith('/documents')) return route.fulfill({ json: { documents: [{ id: url.includes('/A/') ? 'doc-A' : 'doc-B', filename: url.includes('/A/') ? 'A.txt' : 'B.txt', document_type: 'MSA', extraction_method: 'PLAIN_TEXT', extraction_status: 'EXTRACTED', integrity_status: 'SERVER_VERIFIED', security_scan_status: 'CLEAN', deletion_status: 'ACTIVE', source_status: 'EXECUTED' }] } });
-  if (url.endsWith('/reading')) { await pending; return route.fulfill({json:reading}); }
+  if (url.endsWith('/reading/snapshots')) return route.fulfill({ json: { ok:true, relianceRecord:false, approval:false, disclaimer:'Saved reading snapshot — not an approval.', snapshots:[] } });
+  if (url.endsWith('/reading')) { await pending; return route.fulfill({json:{...reading, analysisId:'analysis-A', engineVersion:'test', documentShas:[{documentId:url.includes('/A/')?'doc-A':'doc-B', serverSha256:'a'.repeat(64)}], calendar:[], exposure:{domains:[]}}}); }
   return route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'});
  });
  await page.goto('http://reading.test/');
