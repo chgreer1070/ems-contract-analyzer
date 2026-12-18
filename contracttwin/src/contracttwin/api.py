@@ -208,6 +208,7 @@ def _read(body: AgreementInput, base: Extraction, amendments: list[Extraction], 
         amendments=[(item.name, extraction.text, item.effective_date) for item, extraction in zip(body.amendments, amendments, strict=True)],
         amendment_filenames=[item.filename for item in body.amendments],
         extractor=_selected_extractor(),
+        typed_quarter_end=body.typed_quarter_end,
     )
     try:
         analysis = analyze(request)

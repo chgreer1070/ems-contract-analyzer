@@ -9,6 +9,8 @@ export const MATTER_READING_LIMITS: { documents: number; characters: number; bod
 
 export function readMatterReadingBody(request: Request): Promise<unknown>;
 export function parseMatterReadingDocumentIds(body: unknown): { baseDocumentId: string; amendmentDocumentIds: string[] };
+/** Optional typed quarter-end (YYYY-03-31 / YYYY-06-30 / YYYY-09-30 / YYYY-12-31), or null when omitted. */
+export function parseTypedQuarterEnd(body: unknown): string | null;
 
 export type MatterReadingDocument = {
   id: string;
