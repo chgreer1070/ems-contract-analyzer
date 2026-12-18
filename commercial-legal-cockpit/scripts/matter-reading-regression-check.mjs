@@ -3,9 +3,24 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import * as helpers from '../lib/matterDocumentReading.mjs';
 const require = createRequire(import.meta.url);
+const contracttwinSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../contracttwin/src');
+const pythonEnv = {
+  ...process.env,
+  PYTHONPATH: [contracttwinSrc, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+};
+const pythonBin = (() => {
+  try {
+    execFileSync('python', ['-V'], { stdio: 'ignore', env: pythonEnv });
+    return 'python';
+  } catch {
+    return 'python3';
+  }
+})();
 function load(path, mocks) {
   const code = ts.transpileModule(readFileSync(path, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
@@ -42,12 +57,19 @@ const { POST } = load('app/api/matters/[id]/reading/route.ts', {
   '@/lib/db': { databaseConfigured: () => true, query: async (_sql, [_matter, ids]) => ({ rows: structuredClone(documents.filter(d => ids.includes(d.id))) }) },
   '@/lib/matterDocumentReading.mjs': helpers,
   '@/lib/documentExtraction': { extractDocument },
+  '@/lib/matterDocxOperativeText': {
+    extractMatterDocxOperativeText: async () => {
+      throw new ContractTwinRequestError('Word extract is covered by matter-docx-reading-check.', 400);
+    },
+  },
   '@/lib/safeErrors': { internalErrorResponse: error => { throw error; } },
   '@vercel/blob': { get: async path => ({ statusCode: 200, stream: new Response(texts[path] + (tamper ? 'tampered' : '')).body }) },
-  '@/lib/contracttwinCoreClient': { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => {
+  '@/lib/contracttwinCoreClient': {
+    ContractTwinRequestError,
+    analyzeAgreementText: async (_url, body) => {
     sent = body; serviceCalls++;
     if (changeDuringAnalysis) documents[0].security_scan_status = "QUARANTINED";
-    const raw = execFileSync('python', ['-c', `import json,sys
+    const raw = execFileSync(pythonBin, ['-c', `import json,sys
 from contracttwin.models import AgreementInput
 from contracttwin.pipeline import AnalysisRequest,analyze
 x=AgreementInput.model_validate(json.load(sys.stdin))
@@ -56,7 +78,7 @@ try:
 except ValueError as exc:
     print('REFUSAL:' + str(exc))
 else:
-    print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8' });
+    print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8', env: pythonEnv });
     if (raw.startsWith('REFUSAL:')) throw new ContractTwinRequestError(raw.slice('REFUSAL:'.length).trim(), 400);
     return JSON.parse(raw);
   } },
@@ -241,15 +263,25 @@ const { POST: postDeadlines } = load('app/api/matters/[id]/reading/deadlines/rou
   '@/lib/db': { databaseConfigured: () => true, query: async (_sql, [_matter, ids]) => ({ rows: structuredClone(documents.filter(d => ids.includes(d.id))) }) },
   '@/lib/matterDocumentReading.mjs': helpers,
   '@/lib/documentExtraction': { extractDocument },
+  '@/lib/matterDocxOperativeText': {
+    extractMatterDocxOperativeText: async () => {
+      throw new ContractTwinRequestError('Word extract is covered by matter-docx-reading-check.', 400);
+    },
+  },
   '@/lib/safeErrors': { internalErrorResponse: error => { throw error; } },
   '@vercel/blob': { get: async path => ({ statusCode: 200, stream: new Response(texts[path] + (tamper ? 'tampered' : '')).body }) },
   '@/lib/contracttwinCoreClient': { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => {
-    const raw = execFileSync('python', ['-c', `import json,sys
+    const raw = execFileSync(pythonBin, ['-c', `import json,sys
 from contracttwin.models import AgreementInput
 from contracttwin.pipeline import AnalysisRequest,analyze
 x=AgreementInput.model_validate(json.load(sys.stdin))
-r=analyze(AnalysisRequest(base_name=x.base.name,base_text=x.base.text,base_filename=x.base.filename,amendments=[(a.name,a.text,a.effective_date) for a in x.amendments],amendment_filenames=[a.filename for a in x.amendments]))
-print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8' });
+try:
+    r=analyze(AnalysisRequest(base_name=x.base.name,base_text=x.base.text,base_filename=x.base.filename,amendments=[(a.name,a.text,a.effective_date) for a in x.amendments],amendment_filenames=[a.filename for a in x.amendments]))
+except ValueError as exc:
+    print('REFUSAL:' + str(exc))
+else:
+    print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8', env: pythonEnv });
+    if (raw.startsWith('REFUSAL:')) throw new ContractTwinRequestError(raw.slice('REFUSAL:'.length).trim(), 400);
     return JSON.parse(raw);
   } },
 });

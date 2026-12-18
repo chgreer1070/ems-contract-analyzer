@@ -13,11 +13,12 @@ import json
 import os
 
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from pydantic import ValidationError
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contracttwin.ingest import MAX_DOCUMENTS, MAX_UPLOAD_BYTES, Extraction, IngestError, extract_upload
 from contracttwin.llm import OptionalLlmExtractor
-from contracttwin.models import AgreementAnalysis, AgreementInput, AuditEvent, ReadingVersion
+from contracttwin.models import AgreementAnalysis, AgreementInput, Annotation, AuditEvent, ReadingVersion, Revision
 from contracttwin.pipeline import AnalysisRequest, analyze
 from contracttwin.repository import ReadingRepository, SqliteReadingRepository
 from contracttwin.textutil import sha256_text
@@ -37,6 +38,39 @@ def create_app() -> FastAPI:
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "contracttwin-core", "version": "0.2.0"}
+
+    @protected.post("/v1/documents/extract", response_model=DocumentExtraction)
+    async def extract_document(
+        file: UploadFile = File(...),
+        actor: str = Depends(require_api_key),
+    ) -> DocumentExtraction:
+        """Return operative text for one upload. Comments and redlines stay off that text."""
+
+        name = file.filename or ""
+        if not name or "/" in name or "\\" in name:
+            raise HTTPException(status_code=400, detail="Each uploaded file needs its own plain file name.")
+        try:
+            data = await _read_capped(file)
+            # Parsing Word packages is CPU-bound; keep the event loop free for other requests.
+            extraction = await run_in_threadpool(extract_upload, name, data)
+        except (IngestError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # SQLite audit writes are blocking; keep them off the event loop.
+        await run_in_threadpool(
+            get_repository().append_audit,
+            actor,
+            "document.extracted",
+            None,
+            None,
+            f"Extracted operative text from {name}.",
+        )
+        return DocumentExtraction(
+            filename=name,
+            text=extraction.text,
+            revisions=list(extraction.revisions),
+            annotations=list(extraction.annotations),
+            warnings=list(extraction.warnings),
+        )
 
     @protected.post("/v1/agreements", response_model=AgreementAnalysis)
     def create_agreement(body: AgreementInput, actor: str = Depends(require_api_key)) -> AgreementAnalysis:
@@ -114,6 +148,18 @@ def create_app() -> FastAPI:
 
     app.include_router(protected)
     return app
+
+
+class DocumentExtraction(BaseModel):
+    """Operative agreement text from one file. Revisions and comments are separate."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str
+    text: str
+    revisions: list[Revision] = Field(default_factory=list)
+    annotations: list[Annotation] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 def require_api_key(

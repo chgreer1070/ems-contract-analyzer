@@ -4,6 +4,7 @@ import { extractDocument } from "@/lib/documentExtraction";
 import { accessErrorResponse, requireMatterAccess } from "@/lib/access";
 import { ContractTwinRequestError, analyzeAgreementText } from "@/lib/contracttwinCoreClient";
 import { databaseConfigured, query } from "@/lib/db";
+import { extractMatterDocxOperativeText } from "@/lib/matterDocxOperativeText";
 import {
   MatterReadingError,
   assertReadable,
@@ -92,14 +93,29 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       const bytes = await new Response(blob.stream).arrayBuffer();
       const sha = createHash("sha256").update(Buffer.from(bytes)).digest("hex");
       if (sha !== document.server_sha256?.toLowerCase()) throw new MatterReadingError("The source file no longer matches its verified hash.", 409);
-      const extracted = await extractDocument(bytes, document.mime_type);
-      if (extracted.method !== document.extraction_method || extracted.canonicalText === undefined) {
-        throw new MatterReadingError("Canonical agreement text is unavailable.", 409);
+      let operativeText: string;
+      if (document.extraction_method === "DOCX_OOXML_EVIDENCE") {
+        const extracted = await extractMatterDocxOperativeText({
+          filename: document.filename,
+          bytes,
+          mimeType: document.mime_type,
+          extractionMethod: document.extraction_method,
+          serviceUrl,
+          apiKey,
+        });
+        operativeText = extracted.text;
+        extractionWarnings.push(...extracted.warnings.map((warning) => `${document.filename}: ${warning}`));
+      } else {
+        const extracted = await extractDocument(bytes, document.mime_type);
+        if (extracted.method !== document.extraction_method || extracted.canonicalText === undefined) {
+          throw new MatterReadingError("Canonical agreement text is unavailable.", 409);
+        }
+        operativeText = extracted.canonicalText;
+        extractionWarnings.push(...extracted.warnings.map((warning) => `${document.filename}: ${warning}`));
       }
-      totalCharacters += extracted.canonicalText.length;
+      totalCharacters += operativeText.length;
       if (totalCharacters > 1_500_000) throw new MatterReadingError("The extracted text is too large to read in one request.", 413);
-      chunksByDocumentId.set(document.id, [extracted.canonicalText]);
-      extractionWarnings.push(...extracted.warnings.map((warning) => `${document.filename}: ${warning}`));
+      chunksByDocumentId.set(document.id, [operativeText]);
     }
     const reading = buildMatterReadingRequest({
       documents: stored.rows.map(toReadingDocument),
