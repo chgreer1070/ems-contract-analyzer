@@ -31,6 +31,8 @@ export type ContractTwinAgreementRequest = {
   base: ContractTwinDocument;
   amendments?: ContractTwinDocument[];
   agreement_key?: string;
+  /** Optional user-supplied quarter-end (YYYY-MM-DD). Never written into document text. */
+  typed_quarter_end?: string | null;
 };
 
 export type ContractTwinImpact = {

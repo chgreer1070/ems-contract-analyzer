@@ -91,6 +91,9 @@ class AgreementInput(BaseModel):
     base: InputDocument
     amendments: list[InputDocument] = Field(default_factory=list)
     agreement_key: str | None = Field(default=None, max_length=200)
+    # Optional user-supplied quarter-end (YYYY-MM-DD). Never written into document text.
+    # Used only when the operative quarterly E&O notice rule has no text anchor_date.
+    typed_quarter_end: str | None = Field(default=None, max_length=10)
 
 
 class DocumentRecord(BaseModel):

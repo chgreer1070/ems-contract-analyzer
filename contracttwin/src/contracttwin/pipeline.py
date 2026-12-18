@@ -39,6 +39,7 @@ class AnalysisRequest:
     base_filename: str | None = None
     amendment_filenames: list[str | None] | None = None
     extractor: Extractor | None = None
+    typed_quarter_end: str | None = None
 
 
 def analyze(request: AnalysisRequest) -> AgreementAnalysis:
@@ -92,7 +93,11 @@ def analyze(request: AnalysisRequest) -> AgreementAnalysis:
         rejected.extend(extra_rejected)
 
     _flag_conflicts(facts, warnings)
-    calendar, derived, calendar_warnings = build_calendar(facts, by_id)
+    calendar, derived, calendar_warnings = build_calendar(
+        facts,
+        by_id,
+        typed_quarter_end=request.typed_quarter_end,
+    )
     warnings.extend(calendar_warnings)
     facts.extend(derived)
     _apply_survival(ledger, facts)
@@ -110,7 +115,7 @@ def analyze(request: AnalysisRequest) -> AgreementAnalysis:
         warnings.append("No operative excess-and-obsolete term was found.")
 
     return AgreementAnalysis(
-        analysis_id=_analysis_id(documents, extractor_name),
+        analysis_id=_analysis_id(documents, extractor_name, typed_quarter_end=request.typed_quarter_end),
         engine_version=ENGINE_VERSION,
         extractor=extractor_name,
         fallback_used=fallback_used,
@@ -367,7 +372,11 @@ def _flag_conflicts(facts: list[Fact], warnings: list[str]) -> None:
                 fact.attributes["conflicting"] = True
 
 
-def _analysis_id(documents: list[PreparedDocument], extractor_name: str) -> str:
+def _analysis_id(
+    documents: list[PreparedDocument],
+    extractor_name: str,
+    typed_quarter_end: str | None = None,
+) -> str:
     canonical = [
         {
             "id": document.document_id,
@@ -378,7 +387,17 @@ def _analysis_id(documents: list[PreparedDocument], extractor_name: str) -> str:
         }
         for document in documents
     ]
-    raw = json.dumps({"documents": canonical, "extractor": extractor_name, "engine": ENGINE_VERSION}, sort_keys=True)
+    # Typed quarter-end is an input to the reading, so it must change the content id.
+    # Otherwise a later count reuses the undated reading stored for the same documents.
+    # Omit the key when unused so existing undated analysis ids stay stable.
+    payload: dict[str, object] = {
+        "documents": canonical,
+        "extractor": extractor_name,
+        "engine": ENGINE_VERSION,
+    }
+    if typed_quarter_end:
+        payload["typed_quarter_end"] = typed_quarter_end
+    raw = json.dumps(payload, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 

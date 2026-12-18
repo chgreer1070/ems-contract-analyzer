@@ -47,6 +47,48 @@ export function parseMatterReadingDocumentIds(body) {
   return { baseDocumentId: body.baseDocumentId, amendmentDocumentIds: amendments };
 }
 
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const QUARTER_END_MONTH_DAYS = new Set(["03-31", "06-30", "09-30", "12-31"]);
+
+/** True when value is a real Gregorian calendar day in YYYY-MM-DD form (no Date object). */
+function isRealIsoCalendarDate(value) {
+  const match = ISO_DATE_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const lengths = [0, 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= lengths[month];
+}
+
+/**
+ * Optional typed quarter-end for undated quarterly E&O notice counting.
+ * Accepts only YYYY-03-31, YYYY-06-30, YYYY-09-30, or YYYY-12-31.
+ * Returns null when omitted. Never counts days here — the reading service does that.
+ */
+export function parseTypedQuarterEnd(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) fail("JSON object required.", 400);
+  if (!Object.prototype.hasOwnProperty.call(body, "typedQuarterEnd")) return null;
+  const value = body.typedQuarterEnd;
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "string") {
+    fail("Use a calendar quarter-end as YYYY-MM-DD (March 31, June 30, September 30, or December 31).", 400);
+  }
+  if (!ISO_DATE_RE.test(value)) {
+    fail("Use a calendar quarter-end as YYYY-MM-DD (March 31, June 30, September 30, or December 31).", 400);
+  }
+  if (!isRealIsoCalendarDate(value)) {
+    fail("That is not a real calendar date. Use YYYY-MM-DD.", 400);
+  }
+  const monthDay = value.slice(5);
+  if (!QUARTER_END_MONTH_DAYS.has(monthDay)) {
+    fail("That date is not a calendar quarter-end. Use March 31, June 30, September 30, or December 31.", 400);
+  }
+  return value;
+}
+
 export function assertReadable(document) {
   if (document.deletionStatus !== "ACTIVE") fail(`${document.filename} is not an active source file.`);
   if (document.securityScanStatus !== "CLEAN") fail(`${document.filename} has not passed the security scan.`);
