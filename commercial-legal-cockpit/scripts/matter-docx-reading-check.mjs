@@ -155,6 +155,11 @@ const routeMocks = {
     }),
   },
   "@/lib/matterDocumentReading.mjs": helpers,
+  "@/lib/matterReadingSnapshots": {
+    MatterReadingSnapshots: {
+      signReadingBinding: () => "a".repeat(64),
+    },
+  },
   "@/lib/documentExtraction": { extractDocument },
   "@/lib/matterDocxOperativeText": { extractMatterDocxOperativeText },
   "@/lib/safeErrors": {
