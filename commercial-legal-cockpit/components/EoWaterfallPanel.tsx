@@ -114,7 +114,7 @@ export default function EoWaterfallPanel({ demo, matterId, waterfall, className,
       <div className="eyebrow">{illustrative ? "ILLUSTRATIVE DATA." : "MATTER SOURCE RECORDS"}</div>
       <h2 id="eo-waterfall-title">E&amp;O inventory waterfall</h2>
       <p>{illustrative
-        ? "Steps from total excess and obsolete inventory to the residual amount that remains supplier risk. Select a bar to view the governing clause reference."
+        ? "Steps from total excess and obsolete inventory to the residual amount that remains supplier risk. Select a bar to view available clause evidence for the selected agreement version."
         : "Derived from this matter's persisted economics run and contract terms. Figures without a source record are not estimated."}</p>
     </div>
     {data && <div className="eo-summary"><span>Residual Flex risk</span><strong>{residual === null ? "Not determinable" : money(residual)}</strong><small>{residual !== null && total ? `${Math.round((residual / total) * 100)}% of total E&O` : "From sources"}</small></div>}
@@ -166,7 +166,7 @@ export default function EoWaterfallPanel({ demo, matterId, waterfall, className,
           <h3>{selected.label} <span>{signed(selected)}</span></h3>
           <p>{selected.clauseRef
             ? <><strong>{selected.clauseRef.label}.</strong> {!illustrative && <span className="eo-status">{selected.clauseRef.source === "term" ? "Contract term" : "Finding"} · {selected.clauseRef.clauseFamily} · {selected.clauseRef.reviewStatus}</span>} </>
-            : <><strong>No source clause located.</strong> </>}
+            : <><strong>No source clause located for the selected agreement version.</strong> </>}
             {selected.explanation}</p>
         </div>
         <button type="button" className="secondary" onClick={close}>Close detail</button>
