@@ -54,13 +54,12 @@ type ReadingResponse = {
   warnings: string[];
   operativeStatusUncertain: boolean;
   facts: ReadingFact[];
-  calendar?: ReadingCalendarEntry[];
+  calendar: ReadingCalendarEntry[];
   deadlines?: ReadingDeadline[];
   impacts: ReadingImpact[];
   analysisId: string;
   engineVersion: string;
   documentShas: Array<{ documentId: string; serverSha256: string }>;
-  calendar: unknown[];
   exposure: Record<string, unknown>;
   readingBindingToken: string;
 };
