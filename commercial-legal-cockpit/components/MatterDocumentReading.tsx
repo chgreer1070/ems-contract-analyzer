@@ -143,16 +143,72 @@ function deadlineKindLabel(kind: ReadingDeadline["kind"]): string {
   }
 }
 
-function NoticeDeadlinesSection({ deadlines }: { deadlines: ReadingDeadline[] }) {
+function needsTypedQuarterEndInput(deadlines: ReadingDeadline[]): boolean {
+  const eo = deadlines.filter((item) => item.domain === "excess_and_obsolete" && item.operative);
+  if (eo.length === 0) return false;
+  const hasDatedEo = eo.some((item) => item.date !== null);
+  const hasUndatedNamedRule = eo.some(
+    (item) => item.date === null && item.basis.includes("does not list every quarter-end"),
+  );
+  return hasUndatedNamedRule && !hasDatedEo;
+}
+
+function NoticeDeadlinesSection({
+  deadlines,
+  typedQuarterEnd,
+  onTypedQuarterEndChange,
+  onCountTypedQuarterEnd,
+  typedQuarterEndBusy,
+  typedQuarterEndError,
+}: {
+  deadlines: ReadingDeadline[];
+  typedQuarterEnd: string;
+  onTypedQuarterEndChange: (value: string) => void;
+  onCountTypedQuarterEnd: () => void;
+  typedQuarterEndBusy: boolean;
+  typedQuarterEndError: string | null;
+}) {
   const assumptionsById = new Map(
     deadlines.filter((item) => item.kind === "assumption").map((item) => [item.id, item]),
   );
+  const showTypedInput = needsTypedQuarterEndInput(deadlines);
   return (
     <div data-testid="matter-reading-deadlines-section" style={{ marginTop: 14 }}>
       <h3 style={{ margin: "0 0 6px", fontSize: 16 }}>Notice deadlines</h3>
       <p data-testid="matter-reading-deadlines-note" style={{ margin: "0 0 10px", fontSize: 13, color: "#3d4a55" }}>
         This list is not a reminder, sends no notice, and is not a decision.
       </p>
+      {showTypedInput ? (
+        <div data-testid="matter-reading-typed-quarter-end" style={{ marginBottom: 12, display: "grid", gap: 8, maxWidth: 420 }}>
+          <label style={{ fontSize: 13, fontWeight: 700 }}>
+            Quarter-end date (YYYY-MM-DD)
+            <input
+              data-testid="typed-quarter-end-input"
+              type="text"
+              inputMode="numeric"
+              placeholder="2025-06-30"
+              disabled={typedQuarterEndBusy}
+              value={typedQuarterEnd}
+              onChange={(event) => onTypedQuarterEndChange(event.target.value)}
+              style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+            />
+          </label>
+          <button
+            type="button"
+            data-testid="count-typed-quarter-end"
+            disabled={typedQuarterEndBusy || !typedQuarterEnd.trim()}
+            onClick={onCountTypedQuarterEnd}
+            style={{ padding: "9px 13px", border: "1px solid #17212b", borderRadius: 8, background: "white", color: "#17212b", fontWeight: 800, width: "fit-content" }}
+          >
+            {typedQuarterEndBusy ? "Counting…" : "Count from this quarter-end"}
+          </button>
+          {typedQuarterEndError ? (
+            <p data-testid="typed-quarter-end-error" role="alert" style={{ margin: 0, fontSize: 13, color: "#8a1f11" }}>
+              {typedQuarterEndError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {deadlines.length === 0 ? (
         <p data-testid="matter-reading-deadlines-empty">No counted notice deadlines were found in these documents.</p>
       ) : (
@@ -202,16 +258,23 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [baseId, setBaseId] = useState("");
   const [amendmentIds, setAmendmentIds] = useState<string[]>([]);
-  const [busyTarget, setBusyTarget] = useState<"reading" | "deadlines" | null>(null);
+  const [busyTarget, setBusyTarget] = useState<"reading" | "deadlines" | "typed-quarter-end" | null>(null);
   const [reading, setReading] = useState<ReadingResponse | null>(null);
   const [snapshots, setSnapshots] = useState<SavedReadingSnapshot[]>([]);
   const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [deadlinesReading, setDeadlinesReading] = useState<DeadlinesResponse | null>(null);
+  const [typedQuarterEnd, setTypedQuarterEnd] = useState("");
+  const [typedQuarterEndError, setTypedQuarterEndError] = useState<string | null>(null);
   const readingGenerationRef = useRef(0);
   const activeReadingAnalysisIdRef = useRef<string | null>(null);
   const busy = busyTarget !== null;
+
+  function clearTypedQuarterEnd() {
+    setTypedQuarterEnd("");
+    setTypedQuarterEndError(null);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -258,6 +321,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     setReading(null);
     setSaveNote(null);
     setDeadlinesReading(null);
+    setTypedQuarterEndError(null);
     try {
       const response = await fetch(`/api/matters/${matterId}/reading`, {
         method: "POST",
@@ -277,25 +341,46 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     }
   }
 
-  async function readDeadlines() {
+  async function readDeadlines(options?: { typedQuarterEnd?: string }) {
+    const typed = options?.typedQuarterEnd;
     readingGenerationRef.current += 1;
     activeReadingAnalysisIdRef.current = null;
-    setBusyTarget("deadlines");
+    setBusyTarget(typed !== undefined ? "typed-quarter-end" : "deadlines");
     setError(null);
-    setReading(null);
     setSaveNote(null);
-    setDeadlinesReading(null);
+    if (typed === undefined) {
+      setReading(null);
+      setDeadlinesReading(null);
+      setTypedQuarterEndError(null);
+    } else {
+      setTypedQuarterEndError(null);
+    }
     try {
       const response = await fetch(`/api/matters/${matterId}/reading/deadlines`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: amendmentIds }),
+        body: JSON.stringify({
+          baseDocumentId: baseId,
+          amendmentDocumentIds: amendmentIds,
+          ...(typed ? { typedQuarterEnd: typed } : {}),
+        }),
       });
       const body = (await response.json()) as DeadlinesResponse & { error?: string };
-      if (!response.ok) throw new Error(body.error || "The matter reading could not be completed.");
+      if (!response.ok) {
+        const message = body.error || "The matter reading could not be completed.";
+        if (typed !== undefined) {
+          setTypedQuarterEndError(message);
+          return;
+        }
+        throw new Error(message);
+      }
+      setReading(null);
       setDeadlinesReading(body);
+      setTypedQuarterEndError(null);
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : "The matter reading could not be completed.");
+      const message = reason instanceof Error ? reason.message : "The matter reading could not be completed.";
+      if (typed !== undefined) setTypedQuarterEndError(message);
+      else setError(message);
     } finally {
       setBusyTarget(null);
     }
@@ -368,7 +453,14 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 data-testid="reading-base"
                 disabled={busy}
                 value={baseId}
-                onChange={(event) => { setBaseId(event.target.value); activeReadingAnalysisIdRef.current = null; setReading(null); setDeadlinesReading(null); setSaveNote(null); }}
+                onChange={(event) => {
+                  setBaseId(event.target.value);
+                  activeReadingAnalysisIdRef.current = null;
+                  setReading(null);
+                  setDeadlinesReading(null);
+                  setSaveNote(null);
+                  clearTypedQuarterEnd();
+                }}
                 style={{ display: "block", marginTop: 4, padding: 8, maxWidth: 480 }}
               >
                 <option value="">Choose a document</option>
@@ -393,6 +485,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                         setReading(null);
                         setDeadlinesReading(null);
                         setSaveNote(null);
+                        clearTypedQuarterEnd();
                         setAmendmentIds((current) =>
                           event.target.checked ? [...current, document.id] : current.filter((id) => id !== document.id),
                         );
@@ -504,7 +597,14 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 </ul>
               )}
             </section>
-            <NoticeDeadlinesSection deadlines={reading.deadlines ?? []} />
+            <NoticeDeadlinesSection
+              deadlines={reading.deadlines ?? []}
+              typedQuarterEnd={typedQuarterEnd}
+              onTypedQuarterEndChange={setTypedQuarterEnd}
+              onCountTypedQuarterEnd={() => void readDeadlines({ typedQuarterEnd })}
+              typedQuarterEndBusy={busyTarget === "typed-quarter-end"}
+              typedQuarterEndError={typedQuarterEndError}
+            />
             <ul>
               {reading.impacts.map((impact) => (
                 <li key={`${impact.domain}-${impact.area}`} data-testid="matter-reading-impact">
@@ -530,7 +630,14 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
             {deadlinesReading.warnings.map((warning, index) => (
               <p role="alert" key={index} data-testid="matter-reading-warning">{warning}</p>
             ))}
-            <NoticeDeadlinesSection deadlines={deadlinesReading.deadlines} />
+            <NoticeDeadlinesSection
+              deadlines={deadlinesReading.deadlines}
+              typedQuarterEnd={typedQuarterEnd}
+              onTypedQuarterEndChange={setTypedQuarterEnd}
+              onCountTypedQuarterEnd={() => void readDeadlines({ typedQuarterEnd })}
+              typedQuarterEndBusy={busyTarget === "typed-quarter-end"}
+              typedQuarterEndError={typedQuarterEndError}
+            />
           </div>
         ) : null}
         <div data-testid="reading-snapshot-list" style={{ marginTop: 14 }}>

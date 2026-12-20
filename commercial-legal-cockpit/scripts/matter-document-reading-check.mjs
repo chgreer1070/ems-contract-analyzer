@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import * as helpers from "../lib/matterDocumentReading.mjs";
-import { MatterReadingError, buildMatterReadingRequest, projectReadingCalendar } from "../lib/matterDocumentReading.mjs";
+import { MatterReadingError, buildMatterReadingRequest, parseTypedQuarterEnd, projectReadingCalendar } from "../lib/matterDocumentReading.mjs";
 
 const ready = (overrides = {}) => ({
   id: "00000000-0000-4000-8000-0000000000a1",
@@ -150,8 +150,29 @@ for (const source of [route, deadlinesRoute]) {
 assert.doesNotMatch(deadlinesRoute, /\bamount\b|\bimpacts\b|\bexposure\b/);
 for (const source of [deadlinesRoute, helperSource, panel]) {
   assert.doesNotMatch(source, /\bnew Date\b|\bDate\.parse\b|\bDate\.UTC\b|\bsetDate\b|\b86_?400_?000\b/);
-  assert.doesNotMatch(source, /quarterEnd|quarter_end_input/);
+  assert.doesNotMatch(source, /\bquarter_end_input\b/);
 }
+assert.match(deadlinesRoute, /parseTypedQuarterEnd/);
+assert.match(deadlinesRoute, /typed_quarter_end/);
+assert.match(helperSource, /parseTypedQuarterEnd/);
+assert.match(helperSource, /typedQuarterEnd/);
+assert.match(panel, /typed-quarter-end-input/);
+assert.match(panel, /Count from this quarter-end/);
+assert.match(panel, /typedQuarterEnd/);
+assert.equal(parseTypedQuarterEnd({ baseDocumentId: ready().id, typedQuarterEnd: "2025-06-30" }), "2025-06-30");
+assert.equal(parseTypedQuarterEnd({ baseDocumentId: ready().id }), null);
+assert.throws(
+  () => parseTypedQuarterEnd({ typedQuarterEnd: "06/30/2025" }),
+  (error) => error instanceof MatterReadingError && error.status === 400 && /YYYY-MM-DD/.test(error.message),
+);
+assert.throws(
+  () => parseTypedQuarterEnd({ typedQuarterEnd: "2025-02-30" }),
+  (error) => error instanceof MatterReadingError && error.status === 400 && /not a real calendar date/.test(error.message),
+);
+assert.throws(
+  () => parseTypedQuarterEnd({ typedQuarterEnd: "2025-06-15" }),
+  (error) => error instanceof MatterReadingError && error.status === 400 && /not a calendar quarter-end/.test(error.message),
+);
 assert.match(page, /MatterDocumentReading/);
 assert.doesNotMatch(page, /contracttwinCoreClient/);
 assert.match(panel, /not an approval/);
@@ -224,6 +245,7 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 let storedRows = [];
 let blobTexts = {};
 let mockAnalysis = null;
+let lastServiceBody = null;
 const queries = [];
 
 class ContractTwinRequestError extends Error {
@@ -252,7 +274,13 @@ const { POST: postDeadlines } = loadTs("app/api/matters/[id]/reading/deadlines/r
   },
   "@/lib/safeErrors": { internalErrorResponse: (error) => { throw error; } },
   "@vercel/blob": { get: async (pathname) => ({ statusCode: 200, stream: new Response(blobTexts[pathname]).body }) },
-  "@/lib/contracttwinCoreClient": { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => mockAnalysis(body) },
+  "@/lib/contracttwinCoreClient": {
+    ContractTwinRequestError,
+    analyzeAgreementText: async (_url, body) => {
+      lastServiceBody = body;
+      return mockAnalysis(body);
+    },
+  },
 });
 
 const prevUrl = process.env.CONTRACTTWIN_CORE_URL;
@@ -293,11 +321,13 @@ try {
   const cal = (id, kind, domain, date, description, basis, citations, depends_on = ["f1"]) => ({
     id, kind, domain, description, date, operative: true, citations, basis, depends_on,
   });
-  const callDeadlines = async (baseDocumentId, amendmentDocumentIds = []) => {
+  const callDeadlines = async (baseDocumentId, amendmentDocumentIds = [], typedQuarterEnd = undefined) => {
+    const payload = { baseDocumentId, amendmentDocumentIds };
+    if (typedQuarterEnd !== undefined) payload.typedQuarterEnd = typedQuarterEnd;
     const res = await postDeadlines(
       new Request("http://local/api/matters/synthetic-matter/reading/deadlines", {
         method: "POST",
-        body: JSON.stringify({ baseDocumentId, amendmentDocumentIds }),
+        body: JSON.stringify(payload),
       }),
       { params: Promise.resolve({ id: "synthetic-matter" }) },
     );
@@ -534,6 +564,131 @@ try {
   assert.deepEqual(cedarBody.warnings, ["No operative excess-and-obsolete term was found."]);
   assert.equal(cedarBody.operativeStatusUncertain, true);
   assert.doesNotMatch(JSON.stringify(cedarBody.deadlines), /250000|termination|end-of-life/i);
+
+  // CT-03-AC1 / AC6: Harborline base only + typed quarter-end 2025-06-30 -> assumption 2025-07-21
+  mockAnalysis = (sentBody) => {
+    assert.equal(sentBody.typed_quarter_end, "2025-06-30");
+    const baseName = sentBody.base.name;
+    return {
+      analysis_id: "ct03-typed-quarter-end",
+      engine_version: "contracttwin-core-0.2.1",
+      extractor: "rules",
+      fallback_used: false,
+      review_required: true,
+      disclaimer: "This is a source-grounded reading aid.",
+      clause_register: [],
+      obligation_register: [],
+      facts: [{ id: "fact-eo", kind: "fact", domain: "notice", statement: "Operative notice period is 15 business days.", operative: true, citations: [cite("doc-base", baseName, "5.3", msaEoNotice)] }],
+      calendar: [
+        cal("calendar-base-eo", "fact", "excess_and_obsolete", null, "Excess-and-obsolete notice is due 15 business days after the end of the calendar quarter. A date for any quarter the text does not name cannot be determined.", "The clause states the rule. It does not list every quarter-end.", [cite("doc-base", baseName, "5.3", msaEoNotice)]),
+        cal(
+          "calendar-typed-eo",
+          "assumption",
+          "excess_and_obsolete",
+          "2025-07-21",
+          "Excess-and-obsolete notice for the quarter ending 2025-06-30 is due 2025-07-21, which is 15 business days after that date. Your date, not from the contract. Counted from the typed quarter-end 2025-06-30.",
+          "Your date, not from the contract. Business days are the days the cited definition leaves in: Monday through Friday, with no holiday removed.",
+          [cite("doc-base", baseName, "5.3", msaEoNotice), cite("doc-base", baseName, "1.1", msaBusinessDay)],
+        ),
+      ],
+      exposure: { domains: [] },
+      rejected: [],
+      warnings: [],
+    };
+  };
+  queries.length = 0;
+  lastServiceBody = null;
+  const { status: ct03s1, body: ct03TypedBody } = await callDeadlines(msaId, [], "2025-06-30");
+  assert.equal(ct03s1, 200);
+  assert.equal(ct03TypedBody.ok, true);
+  assert.equal(ct03TypedBody.relianceRecord, false);
+  assert.equal(ct03TypedBody.approval, false);
+  assert.equal("impacts" in ct03TypedBody, false);
+  assert.equal("amount" in ct03TypedBody, false);
+  assert.ok(queries.length >= 2 && queries.every((sql) => /^\s*select\b/i.test(sql) && !/\b(insert|update|delete)\b/i.test(sql)));
+  assert.equal(lastServiceBody.typed_quarter_end, "2025-06-30");
+  const ct03Assumed = ct03TypedBody.deadlines.find((entry) => entry.date === "2025-07-21");
+  assert.ok(ct03Assumed);
+  assert.equal(ct03Assumed.kind, "assumption");
+  assert.match(ct03Assumed.description, /Your date, not from the contract/);
+  assert.match(ct03Assumed.description, /2025-06-30/);
+  assert.match(ct03Assumed.basis, /Your date, not from the contract/);
+  assert.equal(ct03Assumed.citations[0].quote, msaEoNotice);
+  assert.equal(ct03Assumed.citations[0].section, "5.3");
+  assert.equal(ct03Assumed.citations[1].quote, msaBusinessDay);
+  assert.equal(ct03Assumed.citations[1].section, "1.1");
+  for (const entry of ct03TypedBody.deadlines) {
+    assert.equal("amount" in entry, false);
+  }
+
+  // CT-03-AC3: named quarter-end wins; typed date ignored with warning
+  mockAnalysis = (sentBody) => {
+    assert.equal(sentBody.typed_quarter_end, "2025-09-30");
+    const baseName = sentBody.base.name;
+    const amendName = sentBody.amendments[0].name;
+    return {
+      analysis_id: "ct03-named-beats-typed",
+      engine_version: "contracttwin-core-0.2.1",
+      extractor: "rules",
+      fallback_used: false,
+      review_required: true,
+      disclaimer: "This is a source-grounded reading aid.",
+      clause_register: [],
+      obligation_register: [],
+      facts: [],
+      calendar: [
+        cal("calendar-8a150e8bcb72", "fact", "excess_and_obsolete", null, "Excess-and-obsolete notice is due 10 business days after the end of the calendar quarter. A date for any quarter the text does not name cannot be determined.", "The clause states the rule. It does not list every quarter-end.", [cite("doc-amendment-1", amendName, "5.3", amendEoNotice)]),
+        cal("calendar-4f4b5c2ff00f", "inference", "excess_and_obsolete", "2025-07-14", "Excess-and-obsolete notice for the quarter ending 2025-06-30 is due 2025-07-14, which is 10 business days after that date.", "Business days are the days the cited definition leaves in: Monday through Friday, with no holiday removed.", [cite("doc-amendment-1", amendName, "5.3", amendEoNotice), cite("doc-base", baseName, "1.1", msaBusinessDay)]),
+      ],
+      exposure: { domains: [] },
+      rejected: [],
+      warnings: ["The typed quarter-end 2025-09-30 was not used because the contract text already names the quarter-end 2025-06-30."],
+    };
+  };
+  const { status: ct03s3, body: ct03NamedBody } = await callDeadlines(msaId, [amendId], "2025-09-30");
+  assert.equal(ct03s3, 200);
+  assert.equal(ct03NamedBody.deadlines.find((entry) => entry.date === "2025-07-14")?.kind, "inference");
+  assert.equal(ct03NamedBody.deadlines.some((entry) => entry.date && entry.description.includes("2025-09-30")), false);
+  assert.ok(ct03NamedBody.warnings.some((warning) => /typed quarter-end 2025-09-30 was not used/.test(warning)));
+
+  // CT-03-AC4: bad typed quarter-end inputs refused with 400 and no counted date
+  mockAnalysis = () => {
+    throw new Error("The reading service must not be called for invalid typed quarter-end input.");
+  };
+  for (const bad of ["06/30/2025", "2025-02-30", "2025-06-15"]) {
+    const { status, body } = await callDeadlines(msaId, [], bad);
+    assert.equal(status, 400, bad);
+    assert.equal(body.ok, false);
+    assert.ok(typeof body.error === "string" && body.error.length > 0, bad);
+    assert.equal("deadlines" in body, false, bad);
+  }
+
+  // CT-03-AC5: guards keep date null even with typed quarter-end
+  mockAnalysis = (sentBody) => {
+    assert.equal(sentBody.typed_quarter_end, "2025-06-30");
+    return {
+      analysis_id: "ct03-guard-missing-biz",
+      engine_version: "contracttwin-core-0.2.1",
+      extractor: "rules",
+      fallback_used: false,
+      review_required: true,
+      disclaimer: "This is a source-grounded reading aid.",
+      clause_register: [],
+      obligation_register: [],
+      facts: [],
+      calendar: [
+        cal("calendar-nobiz-rule", "fact", "excess_and_obsolete", null, "Excess-and-obsolete notice is due 10 business days after the end of the calendar quarter. A date for any quarter the text does not name cannot be determined.", "The clause states the rule. It does not list every quarter-end.", [cite("doc-base", sentBody.base.name, "1.1", noBizQuote)]),
+        cal("calendar-nobiz-undated", "fact", "notice", null, "The text names 2025-06-30 and 10 business days, but the business-day meaning is missing, so the notice date cannot be determined.", "The cited text does not supply every date needed to count this deadline.", [cite("doc-base", sentBody.base.name, "1.1", noBizQuote)]),
+      ],
+      exposure: { domains: [] },
+      rejected: [],
+      warnings: ["The typed quarter-end 2025-06-30 was not used because the contract text already names the quarter-end 2025-06-30."],
+    };
+  };
+  const { status: ct03s5, body: ct03GuardBody } = await callDeadlines(noBizId, [], "2025-06-30");
+  assert.equal(ct03s5, 200);
+  assert.ok(ct03GuardBody.deadlines.every((entry) => entry.date === null));
+  assert.ok(ct03GuardBody.deadlines.some((entry) => /business-day meaning is missing.*cannot be determined/.test(entry.description)));
 
   storedRows[0].security_scan_status = "QUARANTINED";
   assert.equal((await callDeadlines(msaId, [amendId])).status, 409);

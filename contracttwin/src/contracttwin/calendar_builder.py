@@ -18,6 +18,7 @@ from contracttwin.textutil import parse_iso_date, stable_id
 def build_calendar(
     facts: list[Fact],
     documents: dict[str, tuple[str, str]],
+    typed_quarter_end: str | None = None,
 ) -> tuple[list[CalendarEntry], list[Fact], list[str]]:
     warnings: list[str] = []
     derived: list[Candidate] = []
@@ -29,6 +30,7 @@ def build_calendar(
     business_day = _business_day_rule(facts)
     price_notice = _one_attr(facts, "notice_days_before_anniversary")
     eo_notice = _one_attr(facts, "notice_business_days")
+    typed = _validated_typed_quarter_end(typed_quarter_end)
 
     for fact in [effective, term_end, *amendments]:
         if fact is None:
@@ -47,7 +49,16 @@ def build_calendar(
         )
 
     if eo_notice:
-        entries.extend(_business_day_notice(eo_notice, business_day, derived, documents, warnings))
+        entries.extend(
+            _business_day_notice(
+                eo_notice,
+                business_day,
+                derived,
+                documents,
+                warnings,
+                typed_quarter_end=typed,
+            )
+        )
 
     for notice, days, kind in _period_notices(facts, [price_notice, eo_notice]):
         entries.extend(_period_notice(notice, days, kind, term_end, derived, documents, warnings))
@@ -56,6 +67,12 @@ def build_calendar(
     for item in rejected:
         warnings.append(item.reason)
     return entries, extra_facts, warnings
+
+
+def _validated_typed_quarter_end(value: str | None) -> str | None:
+    if value is None or value == "":
+        return None
+    return parse_iso_date(value).isoformat()
 
 
 def _anniversaries(
@@ -156,9 +173,11 @@ def _business_day_notice(
     derived: list[Candidate],
     documents: dict[str, tuple[str, str]],
     warnings: list[str],
+    typed_quarter_end: str | None = None,
 ) -> list[CalendarEntry]:
     days = int(notice.attributes["notice_business_days"])
-    anchor = notice.attributes.get("anchor_date")
+    text_anchor = notice.attributes.get("anchor_date")
+    text_anchor = text_anchor if isinstance(text_anchor, str) else None
     about_inventory = notice.attributes.get("notice_topic") == "excess_and_obsolete"
     recurring = (
         f"Excess-and-obsolete notice is due {days} business days after the end of the calendar quarter. "
@@ -179,15 +198,26 @@ def _business_day_notice(
             depends_on=[notice.id],
         )
     ]
-    if not isinstance(anchor, str):
+    # A contract-named quarter-end always wins. Never override it with a typed date.
+    if text_anchor and typed_quarter_end:
+        warnings.append(
+            f"The typed quarter-end {typed_quarter_end} was not used because the contract text "
+            f"already names the quarter-end {text_anchor}."
+        )
+    use_typed = text_anchor is None and typed_quarter_end is not None
+    anchor = text_anchor if text_anchor is not None else typed_quarter_end
+    if anchor is None:
         return entries
     if business_day is None or business_day.attributes.get("business_day_weekends_excluded") is not True:
-        entries.append(
-            _undated(
-                notice,
-                f"The text names {anchor} and {days} business days, but the business-day meaning is missing, so the notice date cannot be determined.",
+        missing_meaning = (
+            f"The text names {anchor} and {days} business days, but the business-day meaning is missing, so the notice date cannot be determined."
+            if not use_typed
+            else (
+                f"A typed quarter-end {anchor} was provided with {days} business days, but the business-day meaning is missing, "
+                "so the notice date cannot be determined."
             )
         )
+        entries.append(_undated(notice, missing_meaning))
         return entries
     if business_day.attributes.get("business_day_holidays_excluded") is True:
         entries.append(
@@ -207,6 +237,29 @@ def _business_day_notice(
         counted_statement = (
             f"Notice is due {counted.isoformat()}, which is {days} business days after {anchor}."
         )
+    if use_typed:
+        # Assumption only: do not invent a derived fact or write the typed date into fact text.
+        assert typed_quarter_end is not None
+        entries.append(
+            CalendarEntry(
+                id=stable_id("calendar", counted.isoformat(), "eo-notice-typed"),
+                kind="assumption",
+                domain="excess_and_obsolete" if about_inventory else "notice",
+                description=(
+                    f"{counted_statement} Your date, not from the contract. "
+                    f"Counted from the typed quarter-end {typed_quarter_end}."
+                ),
+                date=counted.isoformat(),
+                operative=True,
+                citations=_quotes(notice, business_day),
+                basis=(
+                    "Your date, not from the contract. "
+                    "Business days are the days the cited definition leaves in: Monday through Friday, with no holiday removed."
+                ),
+                depends_on=[notice.id, business_day.id],
+            )
+        )
+        return entries
     inference = _inference_candidate(
         statement=counted_statement,
         notice=notice,

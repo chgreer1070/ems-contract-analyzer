@@ -375,6 +375,11 @@ test("notice deadlines show Harborline amended, base-only, missing business day,
   await page.route(`**/api/matters/${matterId}/documents`, (route) =>
     route.fulfill({ json: { ok: true, mode: "database", documents: docs } }),
   );
+  await page.route(`**/api/matters/${matterId}/reading/snapshots`, (route) =>
+    route.fulfill({
+      json: { ok: true, relianceRecord: false, approval: false, disclaimer: "Saved reading snapshot — not an approval.", snapshots: [] },
+    }),
+  );
   await page.route(`**/api/matters/${matterId}/reading/deadlines`, async (route) => {
     const body = route.request().postDataJSON() as { baseDocumentId: string; amendmentDocumentIds?: string[] };
     const req = buildMatterReadingRequest({
@@ -544,4 +549,175 @@ test("notice deadlines show Harborline amended, base-only, missing business day,
   await expect(dec30Row.getByTestId("matter-reading-deadline-depends-on")).toContainText("Depends on Assumption (assumption-");
 
   await saveVerifiedScreenshot("ct02-ac5-feb29-assumption.png");
+});
+
+test("CT-03 typed quarter-end counts Harborline base and refuses bad input", async ({ page }) => {
+  const serviceUrl = process.env.CONTRACTTWIN_CORE_URL ?? "http://127.0.0.1:8080";
+  const apiKey = process.env.CONTRACTTWIN_API_KEY ?? "e2e-reading-key";
+  const configDir = path.resolve(__dirname, "..");
+  const fixturesDir = path.resolve(configDir, "..", "contracttwin", "tests", "fixtures");
+
+  const msaDocId = "00000000-0000-4000-8000-0000000000e1";
+  const amendDocId = "00000000-0000-4000-8000-0000000000e2";
+  const texts: Record<string, string> = {
+    [msaDocId]: readFileSync(path.join(fixturesDir, "harborline_msa.txt"), "utf8"),
+    [amendDocId]: readFileSync(path.join(fixturesDir, "harborline_amendment_1.txt"), "utf8"),
+  };
+  const docs = [
+    [msaDocId, "harborline_msa.txt", "MSA"],
+    [amendDocId, "harborline_amendment_1.txt", "AMENDMENT"],
+  ].map(([id, filename, document_type]) => ({
+    id,
+    filename,
+    document_type,
+    extraction_method: "PLAIN_TEXT",
+    extraction_status: "EXTRACTED",
+    integrity_status: "SERVER_VERIFIED",
+    security_scan_status: "CLEAN",
+    deletion_status: "ACTIVE",
+    source_status: "EXECUTED",
+  }));
+  const readingDocs: MatterReadingDocument[] = docs.map((doc) => ({
+    id: doc.id,
+    filename: doc.filename,
+    documentType: doc.document_type,
+    extractionMethod: doc.extraction_method,
+    extractionStatus: doc.extraction_status,
+    integrityStatus: doc.integrity_status,
+    securityScanStatus: doc.security_scan_status,
+    deletionStatus: doc.deletion_status,
+    sourceStatus: doc.source_status,
+  }));
+
+  await page.setViewportSize({ width: 1280, height: 1400 });
+  await page.route(`**/api/matters/${matterId}/documents`, (route) =>
+    route.fulfill({ json: { ok: true, mode: "database", documents: docs } }),
+  );
+  await page.route(`**/api/matters/${matterId}/reading/snapshots`, (route) =>
+    route.fulfill({
+      json: { ok: true, relianceRecord: false, approval: false, disclaimer: "Saved reading snapshot — not an approval.", snapshots: [] },
+    }),
+  );
+  await page.route(`**/api/matters/${matterId}/reading/deadlines`, async (route) => {
+    const body = route.request().postDataJSON() as {
+      baseDocumentId: string;
+      amendmentDocumentIds?: string[];
+      typedQuarterEnd?: string;
+    };
+    if (body.typedQuarterEnd) {
+      const value = body.typedQuarterEnd;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        await route.fulfill({
+          status: 400,
+          json: {
+            ok: false,
+            error: "Use a calendar quarter-end as YYYY-MM-DD (March 31, June 30, September 30, or December 31).",
+          },
+        });
+        return;
+      }
+      const [year, month, day] = value.split("-").map(Number);
+      const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+      const lengths = [0, 31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+      if (month < 1 || month > 12 || day < 1 || day > lengths[month]) {
+        await route.fulfill({
+          status: 400,
+          json: { ok: false, error: "That is not a real calendar date. Use YYYY-MM-DD." },
+        });
+        return;
+      }
+      if (!["03-31", "06-30", "09-30", "12-31"].includes(value.slice(5))) {
+        await route.fulfill({
+          status: 400,
+          json: {
+            ok: false,
+            error: "That date is not a calendar quarter-end. Use March 31, June 30, September 30, or December 31.",
+          },
+        });
+        return;
+      }
+    }
+    const req = buildMatterReadingRequest({
+      documents: readingDocs,
+      chunksByDocumentId: new Map(Object.entries(texts).map(([id, text]) => [id, [text]])),
+      baseDocumentId: body.baseDocumentId,
+      amendmentDocumentIds: body.amendmentDocumentIds ?? [],
+    });
+    const analysis = await analyzeAgreementText(
+      serviceUrl,
+      {
+        agreement_key: `e2e-ct03:${matterId}`,
+        base: req.base,
+        amendments: req.amendments,
+        ...(body.typedQuarterEnd ? { typed_quarter_end: body.typedQuarterEnd } : {}),
+      },
+      { apiKey },
+    );
+    const deadlines = projectReadingDeadlines(analysis, req.documents);
+    const warnings = projectReadingDeadlineWarnings(analysis.warnings);
+    await route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        disclaimer: analysis.disclaimer,
+        notes: req.notes,
+        warnings,
+        operativeStatusUncertain: warnings.length > 0 || req.notes.length > 0,
+        documents: req.documents,
+        deadlines,
+      },
+    });
+  });
+
+  const saveVerifiedScreenshot = async (filename: string) => {
+    const outPath = path.resolve(configDir, "test-results", filename);
+    await rm(outPath, { force: true });
+    await page.getByTestId("matter-document-reading").screenshot({ path: outPath });
+    const fileStat = await stat(outPath);
+    expect(fileStat.isFile(), `${filename} is missing`).toBe(true);
+    expect(fileStat.size, `${filename} is empty`).toBeGreaterThan(0);
+  };
+
+  await page.goto(`/matters/${matterId}`);
+  await page.getByTestId("reading-base").selectOption(msaDocId);
+  await page.getByTestId("read-deadlines").click();
+
+  // CT-03-AC2: base only without typed date stays undated
+  const baseEoRow = page.getByTestId("matter-reading-deadline").filter({ hasText: "Excess-and-obsolete notice is due 15 business days" });
+  await expect(baseEoRow).toContainText("Date cannot be determined");
+  await expect(page.getByTestId("matter-reading-typed-quarter-end")).toBeVisible();
+
+  // CT-03-AC1: typed 2025-06-30 -> 2025-07-21 assumption
+  await page.getByTestId("typed-quarter-end-input").fill("2025-06-30");
+  await page.getByTestId("count-typed-quarter-end").click();
+  const assumed = page.getByTestId("matter-reading-deadline").filter({ hasText: "2025-07-21" });
+  await expect(assumed).toHaveCount(1);
+  await expect(assumed).toContainText("Assumption");
+  await expect(assumed).toContainText("Your date, not from the contract");
+  await expect(assumed).toContainText("2025-06-30");
+  await expect(assumed).toContainText(
+    "5.3 E&O Notice. Customer shall give written notice of claimed Excess and Obsolete inventory no later than fifteen (15) business days after the end of the calendar quarter in which the inventory became Excess and Obsolete.",
+  );
+  await expect(assumed).toContainText("harborline_msa.txt · Section 5.3");
+  await expect(assumed).toContainText(
+    '1.1 "Business Day" means any day other than a Saturday or Sunday. The parties agree that public holidays are not excluded.',
+  );
+  await expect(assumed).toContainText("harborline_msa.txt · Section 1.1");
+  await saveVerifiedScreenshot("ct03-ac1-typed-quarter-end.png");
+
+  // CT-03-AC4: bad input refused with plain error and no counted date from that input
+  await page.getByTestId("reading-base").selectOption(msaDocId);
+  await page.getByTestId("read-deadlines").click();
+  await page.getByTestId("typed-quarter-end-input").fill("06/30/2025");
+  await page.getByTestId("count-typed-quarter-end").click();
+  await expect(page.getByTestId("typed-quarter-end-error")).toContainText("YYYY-MM-DD");
+  await expect(page.getByTestId("matter-reading-deadline").filter({ hasText: "2025-07-21" })).toHaveCount(0);
+  await saveVerifiedScreenshot("ct03-ac4-bad-typed-quarter-end.png");
+
+  // CT-03-AC3: amendment names quarter-end; typed input is hidden after dated inference
+  await page.getByLabel("harborline_amendment_1.txt", { exact: true }).check();
+  await page.getByTestId("read-deadlines").click();
+  await expect(page.getByTestId("matter-reading-deadline").filter({ hasText: "2025-07-14" })).toContainText("Calculated inference");
+  await expect(page.getByTestId("matter-reading-typed-quarter-end")).toHaveCount(0);
 });
