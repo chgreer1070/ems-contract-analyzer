@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { readingFactLabel } from "@/lib/matterDocumentReading.mjs";
 
 type StoredDocument = {
@@ -54,9 +54,25 @@ type ReadingResponse = {
   warnings: string[];
   operativeStatusUncertain: boolean;
   facts: ReadingFact[];
-  calendar?: ReadingCalendarEntry[];
+  calendar: ReadingCalendarEntry[];
   deadlines?: ReadingDeadline[];
   impacts: ReadingImpact[];
+  analysisId: string;
+  engineVersion: string;
+  documentShas: Array<{ documentId: string; serverSha256: string }>;
+  exposure: Record<string, unknown>;
+  readingBindingToken: string;
+};
+
+type SavedReadingSnapshot = {
+  id: string;
+  analysisId: string;
+  engineVersion: string;
+  snapshotHash: string;
+  createdAt: string;
+  disclaimer: string;
+  relianceRecord: false;
+  approval: false;
 };
 
 type DeadlinesResponse = {
@@ -188,7 +204,13 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [amendmentIds, setAmendmentIds] = useState<string[]>([]);
   const [busyTarget, setBusyTarget] = useState<"reading" | "deadlines" | null>(null);
   const [reading, setReading] = useState<ReadingResponse | null>(null);
+  const [snapshots, setSnapshots] = useState<SavedReadingSnapshot[]>([]);
+  const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [saveNote, setSaveNote] = useState<string | null>(null);
   const [deadlinesReading, setDeadlinesReading] = useState<DeadlinesResponse | null>(null);
+  const readingGenerationRef = useRef(0);
+  const activeReadingAnalysisIdRef = useRef<string | null>(null);
   const busy = busyTarget !== null;
 
   useEffect(() => {
@@ -202,6 +224,22 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       .catch((reason: unknown) => {
         if (!cancelled) setError(reason instanceof Error ? reason.message : "The matter documents could not be loaded.");
       });
+    setSnapshotsError(null);
+    fetch(`/api/matters/${matterId}/reading/snapshots`, { cache: "no-store" })
+      .then(async (response) => {
+        const body = (await response.json()) as { error?: string; snapshots?: SavedReadingSnapshot[] };
+        if (!response.ok) throw new Error(body.error || "Saved reading snapshots could not be loaded.");
+        if (!cancelled) {
+          setSnapshotsError(null);
+          setSnapshots(body.snapshots ?? []);
+        }
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) {
+          setSnapshots([]);
+          setSnapshotsError(reason instanceof Error ? reason.message : "Saved reading snapshots could not be loaded.");
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -213,9 +251,12 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const wordFiles = (documents ?? []).filter((document) => document.extraction_method === "DOCX_OOXML_EVIDENCE");
 
   async function readDocuments() {
+    const generation = ++readingGenerationRef.current;
+    activeReadingAnalysisIdRef.current = null;
     setBusyTarget("reading");
     setError(null);
     setReading(null);
+    setSaveNote(null);
     setDeadlinesReading(null);
     try {
       const response = await fetch(`/api/matters/${matterId}/reading`, {
@@ -225,18 +266,24 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       });
       const body = (await response.json()) as ReadingResponse & { error?: string };
       if (!response.ok) throw new Error(body.error || "The matter reading could not be completed.");
+      if (generation !== readingGenerationRef.current) return;
+      activeReadingAnalysisIdRef.current = body.analysisId;
       setReading(body);
     } catch (reason: unknown) {
+      if (generation !== readingGenerationRef.current) return;
       setError(reason instanceof Error ? reason.message : "The matter reading could not be completed.");
     } finally {
-      setBusyTarget(null);
+      if (generation === readingGenerationRef.current) setBusyTarget(null);
     }
   }
 
   async function readDeadlines() {
+    readingGenerationRef.current += 1;
+    activeReadingAnalysisIdRef.current = null;
     setBusyTarget("deadlines");
     setError(null);
     setReading(null);
+    setSaveNote(null);
     setDeadlinesReading(null);
     try {
       const response = await fetch(`/api/matters/${matterId}/reading/deadlines`, {
@@ -251,6 +298,48 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       setError(reason instanceof Error ? reason.message : "The matter reading could not be completed.");
     } finally {
       setBusyTarget(null);
+    }
+  }
+
+  async function saveSnapshot() {
+    if (!reading) return;
+    const generation = readingGenerationRef.current;
+    const analysisId = reading.analysisId;
+    setSaveBusy(true);
+    setSaveNote(null);
+    setError(null);
+    try {
+      const response = await fetch(`/api/matters/${matterId}/reading/snapshots`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          analysisId: reading.analysisId,
+          engineVersion: reading.engineVersion,
+          documentShas: reading.documentShas,
+          facts: reading.facts,
+          calendar: reading.calendar,
+          exposure: reading.exposure,
+          readingBindingToken: reading.readingBindingToken,
+          relianceRecord: false,
+          approval: false,
+        }),
+      });
+      const body = (await response.json()) as { error?: string; snapshot?: SavedReadingSnapshot; disclaimer?: string };
+      if (!response.ok) throw new Error(body.error || "The reading snapshot could not be saved.");
+      if (body.snapshot) {
+        setSnapshotsError(null);
+        setSnapshots((current) => [body.snapshot!, ...current.filter((row) => row.id !== body.snapshot!.id)]);
+      }
+      // Compare against live refs so a newer read cannot inherit this save's "Saved" note.
+      if (generation !== readingGenerationRef.current) return;
+      if (activeReadingAnalysisIdRef.current !== analysisId) return;
+      setSaveNote(body.disclaimer || "Saved reading snapshot — not an approval.");
+    } catch (reason: unknown) {
+      if (generation !== readingGenerationRef.current) return;
+      if (activeReadingAnalysisIdRef.current !== analysisId) return;
+      setError(reason instanceof Error ? reason.message : "The reading snapshot could not be saved.");
+    } finally {
+      setSaveBusy(false);
     }
   }
 
@@ -279,7 +368,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 data-testid="reading-base"
                 disabled={busy}
                 value={baseId}
-                onChange={(event) => { setBaseId(event.target.value); setReading(null); setDeadlinesReading(null); }}
+                onChange={(event) => { setBaseId(event.target.value); activeReadingAnalysisIdRef.current = null; setReading(null); setDeadlinesReading(null); setSaveNote(null); }}
                 style={{ display: "block", marginTop: 4, padding: 8, maxWidth: 480 }}
               >
                 <option value="">Choose a document</option>
@@ -300,8 +389,10 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                       disabled={busy}
                       checked={amendmentIds.includes(document.id)}
                       onChange={(event) => {
+                        activeReadingAnalysisIdRef.current = null;
                         setReading(null);
                         setDeadlinesReading(null);
+                        setSaveNote(null);
                         setAmendmentIds((current) =>
                           event.target.checked ? [...current, document.id] : current.filter((id) => id !== document.id),
                         );
@@ -356,6 +447,16 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
               <p key={note} data-testid="matter-reading-note">{note}</p>
             ))}
             {reading.warnings.map((warning, index) => <p role="alert" key={index} data-testid="matter-reading-warning">{warning}</p>)}
+            <button
+              type="button"
+              data-testid="save-reading-snapshot"
+              disabled={saveBusy}
+              onClick={() => void saveSnapshot()}
+              style={{ margin: "8px 0 12px", padding: "9px 13px", border: "1px solid #17212b", borderRadius: 8, background: "white", color: "#17212b", fontWeight: 800 }}
+            >
+              {saveBusy ? "Saving…" : "Save non-reliance snapshot"}
+            </button>
+            {saveNote ? <p data-testid="reading-snapshot-saved">{saveNote}</p> : null}
             <ul>
               {reading.facts.map((fact) => (
                 <li key={fact.id} data-testid="matter-reading-fact">
@@ -432,6 +533,26 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
             <NoticeDeadlinesSection deadlines={deadlinesReading.deadlines} />
           </div>
         ) : null}
+        <div data-testid="reading-snapshot-list" style={{ marginTop: 14 }}>
+          <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".12em", color: "#607080" }}>
+            SAVED READING SNAPSHOTS · NOT AN APPROVAL
+          </div>
+          {snapshotsError ? (
+            <p role="alert" data-testid="reading-snapshot-list-error" style={{ margin: "6px 0 0", color: "#8a1f11", fontSize: 13 }}>
+              {snapshotsError}
+            </p>
+          ) : snapshots.length === 0 ? (
+            <p style={{ margin: "6px 0 0", color: "#3d4a55", fontSize: 13 }}>No non-reliance reading snapshots are saved on this matter yet.</p>
+          ) : (
+            <ul style={{ margin: "8px 0 0", paddingLeft: 18 }}>
+              {snapshots.map((snapshot) => (
+                <li key={snapshot.id} data-testid="reading-snapshot-item">
+                  Saved {snapshot.createdAt} · engine {snapshot.engineVersion} · hash {snapshot.snapshotHash.slice(0, 12)}… · not an approval
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
     </section>
   );
