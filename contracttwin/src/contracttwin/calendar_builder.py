@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
+from contracttwin.extract_rules import independent_notice_period
 from contracttwin.models import CalendarEntry, Fact
 from contracttwin.quote_check import Candidate, review_candidates
 from contracttwin.textutil import parse_iso_date, stable_id
@@ -58,8 +59,8 @@ def build_calendar(
                 )
             )
 
-    for notice, days, kind in _period_notices(facts, handled):
-        entries.extend(_period_notice(notice, days, kind, term_end, derived, documents, warnings))
+    for notice, days, kind, scope in _period_notices(facts, handled):
+        entries.extend(_period_notice(notice, days, kind, scope, term_end, derived, documents, warnings))
 
     extra_facts, rejected = review_candidates(derived, documents)
     for item in rejected:
@@ -298,15 +299,23 @@ _BEFORE_TERM_END = re.compile(
 _RENEWS = re.compile(r"\brenew|then[-\s]current", re.IGNORECASE)
 
 
-def _period_notices(facts: list[Fact], handled: list[Fact | None]) -> list[tuple[Fact, int, str]]:
+def _period_notices(facts: list[Fact], handled: list[Fact | None]) -> list[tuple[Fact, int, str, str]]:
     seen: set[tuple[str, str]] = {
         (citation.document_id, citation.quote)
         for fact in handled
         if fact is not None
         for citation in fact.citations
     }
+    # A citation covers the whole source line. An ordinary day count extracted
+    # independently can share that line with a business-day or anniversary rule.
+    ordinary_periods = {
+        (citation.document_id, citation.quote, fact.attributes["notice_days"])
+        for fact in facts
+        if fact.operative and "notice_days" in fact.attributes and not fact.attributes.get("conflicting")
+        for citation in fact.citations
+    }
     seen_periods: set[tuple[str, str, int]] = set()
-    found: list[tuple[Fact, int, str]] = []
+    found: list[tuple[Fact, int, str, str]] = []
     for key, kind in _PERIOD_KEYS:
         for fact in facts:
             if not fact.operative or fact.attributes.get("conflicting") is True:
@@ -316,10 +325,14 @@ def _period_notices(facts: list[Fact], handled: list[Fact | None]) -> list[tuple
                 continue
             sources = {(citation.document_id, citation.quote) for citation in fact.citations}
             periods = {(document_id, quote, value) for document_id, quote in sources}
-            if sources & seen or periods & seen_periods:
+            if periods & seen_periods or (sources & seen and not periods & ordinary_periods):
+                continue
+            quote = " ".join(citation.quote for citation in fact.citations)
+            scope = independent_notice_period(quote, value) if sources & seen else quote
+            if scope is None:
                 continue
             seen_periods |= periods
-            found.append((fact, value, kind))
+            found.append((fact, value, kind, scope))
     return found
 
 
@@ -327,14 +340,14 @@ def _period_notice(
     notice: Fact,
     days: int,
     kind: str,
+    scope: str,
     term_end: Fact | None,
     derived: list[Candidate],
     documents: dict[str, tuple[str, str]],
     warnings: list[str],
 ) -> list[CalendarEntry]:
     label = _PERIOD_LABELS[kind]
-    quote = " ".join(citation.quote for citation in notice.citations)
-    tied_to_term_end = _BEFORE_TERM_END.search(quote) is not None
+    tied_to_term_end = _BEFORE_TERM_END.search(scope) is not None
     if not tied_to_term_end:
         return [
             _undated(
@@ -380,7 +393,7 @@ def _period_notice(
         ]
     derived.append(inference)
     basis = f"Counted {days} calendar days back from the stated term end, as the cited clause requires."
-    if _RENEWS.search(quote):
+    if _RENEWS.search(scope):
         basis += " Only the stated term end is dated. A renewal term ends on a date the text does not state."
     return [
         CalendarEntry(

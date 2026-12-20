@@ -84,7 +84,14 @@ _QUALIFIER = re.compile(
 )
 _PRICE_LINK = re.compile(
     r"\b(?:prices?|priced|pricing|rates?|eligible|applies|applicable)\b"
-    r"|^\s*(?:provided|if|subject\s+to|effective|for\s+orders?|only\s+after)\b",
+    r"|^\s*(?:provided|if|(?:(?:this|it)\s+(?:is\s+)?)?subject\s+to|effective|for\s+orders?"
+    r"|MOQ|minimum\s+orders?|only\s+(?:after|for|when|on|with))\b",
+    re.IGNORECASE,
+)
+_GROUP_PRICE = re.compile(
+    r"\b(?:(?P<forward>(?:following|below)\s+(?:unit\s+)?(?:prices|rates)|(?:prices|rates)\s+below)"
+    r"|(?P<backward>(?:above|preceding|foregoing)\s+(?:unit\s+)?(?:prices|rates)|(?:prices|rates)\s+above)"
+    r"|(?P<shared>both|these|all)\s+(?:unit\s+)?(?:prices|rates))\b",
     re.IGNORECASE,
 )
 _TABLE_LINE = re.compile(r"\||\t|\S\s{3,}\S")
@@ -113,7 +120,7 @@ def _amount_per_unit(text: str) -> bool:
     return any(_PER_UNIT.search(text[m.end() : m.end() + 40]) for m in _AMOUNT.finditer(text))
 
 
-def _conditional(context: str) -> bool:
+def _conditional(context: str, *, group_only: bool = False) -> bool:
     # Work on a copy. Never normalize the citation or break a decimal or
     # abbreviated unit at its period. Keep separate forecast and payment
     # obligations from imposing a condition on an unrelated price.
@@ -123,6 +130,8 @@ def _conditional(context: str) -> bool:
     boundaries = r"[.!?](?:\s+|$)|;|\band\s+(?=\w+\s+(?:shall|must|will)\b)"
     for phrase in re.split(boundaries, context, flags=re.IGNORECASE):
         phrase = re.split(r",\s*(?:formerly|previously)\s+(?=USD|US\$|\$)", phrase, maxsplit=1, flags=re.IGNORECASE)[0]
+        if group_only and not _GROUP_PRICE.search(phrase):
+            continue
         if re.match(r"\s*(?:the\s+)?(?:former|previous|superseded)\s+(?:volume\s+)?(?:price|rate)\b", phrase, re.IGNORECASE):
             continue
         if not (_PRICE_LINK.search(phrase) or _amount_per_unit(phrase)):
@@ -140,8 +149,35 @@ def conditional_price_lines(text: str, warnings: list[str], section: str) -> set
         i for i, line in enumerate(lines)
         if _AMOUNT.search(line) and (_PRICE_WORDS.search(line) or _amount_per_unit(line))
     ]
-    withheld = set()
+    withheld: set[int] = set()
+    # A group restriction can wrap over several lines. Stop at a new price
+    # or a sentence boundary so we never import a separate obligation.
+    price_rows = set(indexes)
+    start = 0
+    for i, line in enumerate(lines):
+        if i in price_rows:
+            start = i
+        elif i + 1 < len(lines) and i + 1 not in price_rows and not line.rstrip().endswith((".", "?", "!", ";")):
+            continue
+        first, start = start, i + 1
+        line = " ".join(lines[first:i + 1])
+        group = _GROUP_PRICE.search(line)
+        if not group or not _conditional(line, group_only=True):
+            continue
+        if group["forward"]:
+            withheld.update(index for index in indexes if index >= i)
+        elif group["backward"]:
+            withheld.update(index for index in indexes if index <= i)
+        elif group["shared"].lower() == "both":
+            above = [index for index in indexes if index <= i]
+            withheld.update(above[-2:] if len(above) >= 2 else indexes[:2])
+        else:
+            withheld.update(indexes)
+        # Keep the qualifier out of a neighboring independent price's context.
+        lines[first:i + 1] = ["."] * (i + 1 - first)
     for pos, index in enumerate(indexes):
+        if index in withheld:
+            continue
         start = indexes[pos - 1] + 1 if pos else 0
         stop = indexes[pos + 1] if pos + 1 < len(indexes) else len(lines)
         # A completed qualification of the preceding price is not a prefix

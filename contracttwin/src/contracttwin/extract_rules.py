@@ -432,6 +432,28 @@ def _definitions(line: str, version: SectionVersion) -> list[Candidate]:
     return found
 
 
+_NOTICE_PARTIES = r"customer|manufacturer|supplier|buyer|seller|either party"
+_NOTICE_VERB = r"\s+(?:shall|must|may)\b"
+_NOTICE_PARTY = re.compile(rf"\b({_NOTICE_PARTIES}){_NOTICE_VERB}", re.I)
+# A coordinated obligation starts a new scope only with its own party and verb.
+# Keep alternatives and lists of dates together for the ambiguity check.
+_NOTICE_BOUNDARY = re.compile(rf"[.;]|\band\s+(?=(?:{_NOTICE_PARTIES}){_NOTICE_VERB})", re.I)
+
+
+def independent_notice_period(quote: str, days: int) -> str | None:
+    """Identify a separate calendar-day rule in a quote already used for another notice."""
+    scopes = [
+        scope for scope in _NOTICE_BOUNDARY.split(quote)
+        if re.search(rf"\({days}\)\s+days\b", scope, re.I)
+    ]
+    if len(scopes) != 1 or "notice" not in scopes[0].lower():
+        return None
+    scope = scopes[0]
+    if len(DAYS_RE.findall(scope)) != 1 or re.search(r"\b(or|whichever|anniversary)\b", scope, re.I):
+        return None
+    return scope
+
+
 def _days(line: str, version: SectionVersion, warnings: list[str]) -> list[Candidate]:
     found: list[Candidate] = []
     for match in DAYS_RE.finditer(line):
@@ -449,21 +471,19 @@ def _days(line: str, version: SectionVersion, warnings: list[str]) -> list[Candi
         operative = version.operative and not historical
         attributes: dict[str, str | int | float | bool | None] = {key: digits}
         if key.startswith("notice_"):
-            prefix = re.split(r"[.;]", line[:match.start("num")])[-1]
-            party = re.search(
-                r"\b(customer|manufacturer|supplier|buyer|seller|either party)\s+(?:shall|must|may)\b",
-                prefix, re.I,
-            )
+            *previous, prefix = _NOTICE_BOUNDARY.split(line[:match.start("num")])
+            party = _NOTICE_PARTY.search(prefix)
             if party:
                 attributes["notice_party"] = party[1].casefold()
         if key == "notice_business_days":
             # Only bind a date immediately following this count and its trigger.
             # Never borrow the next date from a second sentence or another obligation.
-            relation = re.match(r"\s+(before|prior to|after|following)\s+", line[match.end():], re.I)
+            suffix = _NOTICE_BOUNDARY.split(line[match.end():], maxsplit=1)[0]
+            relation = re.match(r"\s+(before|prior to|after|following)\s+", suffix, re.I)
             if relation:
                 direction = "before" if relation[1].lower() in ("before", "prior to") else "after"
                 attributes["anchor_relation"] = f"business_days_{direction}"
-                target = re.split(r"[.;]", line[match.end() + relation.end():], maxsplit=1)[0]
+                target = suffix[relation.end():]
                 quarter = re.match(r"(?:the )?(?:end of (?:the )?)?(?:calendar )?quarter\b", target, re.I)
                 if quarter:
                     attributes["quarter_notice"] = True
@@ -471,10 +491,16 @@ def _days(line: str, version: SectionVersion, warnings: list[str]) -> list[Candi
                 dates = iter_dates(re.split(r",?\s+see also\b", target, maxsplit=1, flags=re.I)[0])
                 if len(dates) == 1 and dates[0][0] == 0 and not re.search(r"\b(?:or|whichever)\b", target, re.I):
                     attributes["anchor_date"] = dates[0][1].isoformat()
+            # A heading or an explicit reference to "that notice" can supply
+            # the topic. Never import another obligation's date or party.
+            topic_text = prefix + suffix
+            if previous and (
+                re.fullmatch(r"\s*(?:\d+\s+)?(?:E&O|Excess and Obsolete) Notice\s*", previous[-1], re.I)
+                or re.search(r"\b(?:that|such|this) notice\b", prefix, re.I)
+            ):
+                topic_text = previous[-1] + " " + topic_text
             attributes["notice_topic"] = (
-                "excess_and_obsolete"
-                if any(word in line.lower() for word in ("excess and obsolete", "e&o", "obsolete"))
-                else "general"
+                "excess_and_obsolete" if re.search(r"\b(?:obsolete|e&o)\b", topic_text, re.I) else "general"
             )
         found.append(
             Candidate(

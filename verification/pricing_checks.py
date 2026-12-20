@@ -200,6 +200,11 @@ def run():
         ),
         _read("linked", p + ". " + link),
         _read("wrapped", p + ".\n" + link),
+        _read("separate-moq", p + ".\nMOQ: 1,000 units."),
+        _read(
+            "shared-approval",
+            p + ".\nProduct NW-200 is priced at USD 4.00 per unit.\nThese prices require\nprior written approval.",
+        ),
         _read("replacement", plus, amend=True),
         _read("flat-replacement", p + ".", "3.25", amend=True),
         _read("alternate", "The Products are priced at USD 3.25 each for orders of 1,000+ units."),

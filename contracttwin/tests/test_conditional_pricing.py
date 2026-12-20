@@ -98,3 +98,46 @@ def test_single_candidate_direct_reader_holds_rate():
     warnings = []
     assert read_prices(GENERAL + " for orders >= 1000 units.", warnings, "2.1") == []
     assert len(warnings) == 1 and "Section 2.1" in warnings[0]
+
+
+@pytest.mark.parametrize("price", [NAMED, GENERAL])
+@pytest.mark.parametrize("restriction", [
+    "MOQ: 1,000 units.",
+    "Minimum order quantity: 1,000 units.",
+    "Only for orders of at least 1,000 units.",
+    "This is subject to a minimum order of 1,000 units.",
+])
+def test_standalone_qualification_holds_the_price(price, restriction):
+    result = _read(price + ".\n" + restriction)
+    assert not _rates(result)
+    assert any("Section 1.1 contains conditional" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("text", [
+    "Prices below apply only for orders over 1,000 units:\n{}",
+    "Subject to written approval by Buyer, the following prices apply:\n{}",
+    "Prices below apply only\nfor orders over 1,000 units:\n{}",
+    "{}\nBoth prices apply only for purchases of 1,000 units or more.",
+    "{}\nBoth prices apply only\nfor orders of 1,000+ units.",
+    "{}\nThese prices require\nprior written approval.",
+    "{}\nThese prices are subject to customer approval.",
+])
+def test_shared_restriction_holds_both_prices_in_the_section(text):
+    prices = NAMED + ".\nProduct NW-200 is priced at USD 4.00 per unit."
+    independent = "Product NW-300 is priced at USD 5.00 per unit."
+    result = _read(text.format(prices) + "\n\n1.2 Prices. " + independent)
+    assert [(f.section, f.attributes["unit_price"]) for f in _rates(result)] == [("1.2", "5.00")]
+    assert len([w for w in result.warnings if "Section 1.1 contains conditional" in w]) == 1
+
+
+@pytest.mark.parametrize("template", [
+    "{free}\nPrices below apply only for orders over 1,000 units:\n{pair}",
+    "{pair}\nBoth prices require approval.\n{free}",
+    "{pair}\nThe above rates require approval.\n{free}",
+])
+def test_shared_restriction_keeps_independent_price_in_same_section(template):
+    pair = NAMED + ".\nProduct NW-200 is priced at USD 4.00 per unit."
+    free = "Product NW-300 is priced at USD 5.00 per unit."
+    result = _read(template.format(pair=pair, free=free))
+    (rate,) = _rates(result)
+    assert rate.attributes["unit_price"] == "5.00"

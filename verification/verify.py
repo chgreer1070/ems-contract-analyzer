@@ -38,9 +38,9 @@ def main():
         raise RuntimeError("Wrong ContractTwin import")
     results = []
     for module, minimum in (
-        (eo_checks, (3, 1, 9)),
-        (pricing_checks, (5, 1, 11)),
-        (deadline_checks, (4, 2, 16)),
+        (eo_checks, (3, 1, 13)),
+        (pricing_checks, (5, 1, 13)),
+        (deadline_checks, (4, 2, 18)),
         (projection_checks, (0, 0, 5)),
     ):
         cases = module.run()

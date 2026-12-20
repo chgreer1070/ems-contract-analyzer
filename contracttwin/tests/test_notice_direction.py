@@ -36,11 +36,64 @@ def test_separate_notices_keep_parties_anchors_and_identity_even_in_one_section(
     ]
 
 
+def test_coordinated_notices_bind_each_party_to_its_own_trigger() -> None:
+    clause = (
+        "Customer shall give E&O notice two (2) business days after January 2, 2026, "
+        "and Manufacturer shall give notice three (3) business days after January 5, 2026."
+    )
+    result = _read(clause)
+    facts = {fact.id: fact for fact in result.facts}
+    assert [(facts[e.depends_on[0]].attributes["notice_party"], e.date) for e in result.calendar] == [
+        ("customer", "2026-01-06"), ("manufacturer", "2026-01-08")
+    ]
+    assert all(e.citations[0].quote == "2.1 " + clause for e in result.calendar)
+    assert [e.domain for e in result.calendar] == ["excess_and_obsolete", "notice"]
+
+
+def test_eo_heading_and_explicit_followup_keep_the_inventory_topic() -> None:
+    for text in (
+        "E&O Notice. Customer shall give notice two (2) business days after January 2, 2026.",
+        "Customer shall give E&O notice two (2) business days after the end of the calendar quarter. "
+        "For the specified quarter, that notice is due two (2) business days after January 2, 2026.",
+    ):
+        result = _read(text)
+        assert [(e.date, e.domain) for e in result.calendar if e.date] == [("2026-01-06", "excess_and_obsolete")]
+
+
+def test_calendar_day_notice_survives_a_business_day_notice_on_the_same_line() -> None:
+    text = """This Agreement is entered into as of January 15, 2024 (the "Effective Date").
+The initial term continues until December 31, 2026.
+
+1. Definitions
+
+1.1 "Business Day" means any day except Saturday and Sunday.
+
+2. Notices
+
+2.1 Customer shall give notice two (2) business days after January 2, 2026. Manufacturer shall give written notice of termination thirty (30) days before the end of the initial term.
+"""
+    result = analyze(AnalysisRequest("Synthetic", text, []))
+    notices = [e for e in result.calendar if e.citations[0].section == "2.1"]
+    assert [(e.domain, e.date) for e in notices] == [("notice", "2026-01-06"), ("termination", "2026-12-01")]
+    assert all(e.citations[0].quote == text.splitlines()[-1] for e in notices)
+    assert all(len(e.depends_on) == 2 for e in notices)
+
+    # The only term-end trigger now belongs to the business-day count.
+    unrelated = text.replace("after January 2, 2026", "before the end of the initial term").replace(
+        "(30) days before the end of the initial term", "(30) days before termination"
+    )
+    held = analyze(AnalysisRequest("Synthetic", unrelated, []))
+    termination = [e for e in held.calendar if e.domain == "termination"]
+    assert len(termination) == 1 and termination[0].date is None
+
+
 def test_ambiguous_or_unsupported_count_is_visible_without_a_date() -> None:
     for phrase in (
         "after shipment. A separate invoice is dated January 5, 2026",
         "before or after the quarter ending March 31, 2026",
         "after January 5, 2026 or January 6, 2026, whichever is later",
+        "after January 5, 2026 and January 6, 2026",
+        "after January 5, 2026 or thirty (30) days before the end of the initial term, whichever is earlier",
     ):
         result = _read(f"Customer shall give notice two (2) business days {phrase}.")
         assert result.calendar and all(entry.date is None for entry in result.calendar)

@@ -1,4 +1,4 @@
-import { validateDisputedEoAmount } from "./economics";
+import { validateDisputedEoAmount, type DisputeBasis } from "./economics";
 import { reconcileInventory, type InventoryReconciliation } from "./inventoryReconciliation";
 
 // Derives an E&O inventory waterfall from a matter's existing persisted records.
@@ -160,18 +160,39 @@ function findClauseRef(families: string[], terms: EoTermRecord[], findings: EoFi
 /** Thrown when a specifically requested economics run is not an eligible run of this matter. */
 export class EoRunNotFoundError extends Error {}
 
-function consistentInventory(inputs: Record<string, unknown>, total: number | null, residual: number | null) {
+function checkInventory(inputs: Record<string, unknown>, total: number | null, residual: number | null): { valid: boolean; basis?: DisputeBasis } {
+  const stock = finiteNumber(inputs.inventoryOnHand);
+  const ncnr = finiteNumber(inputs.ncnrExposure);
+  const cut = finiteNumber(inputs.forecastReductionPct);
+  const cover = finiteNumber(inputs.terminationCoveragePct);
+  if ((inputs.inventoryOnHand != null && (stock === null || stock < 0)) ||
+      (inputs.ncnrExposure != null && (ncnr === null || ncnr < 0)) ||
+      (inputs.forecastReductionPct != null && (cut === null || cut < 0 || cut > 100)) ||
+      (inputs.terminationCoveragePct != null && (cover === null || cover < 0 || cover > 100))) return { valid: false };
+
+  // Older records may lack some inputs. Check every equation that can be
+  // reconstructed, including zero balances, before falling back to coverage.
+  const ledgerless = inputs.inventoryReconciliation === undefined;
+  const matches = (actual: number, expected: number, scale: number) => actual === expected ||
+    (ledgerless && actual > 0 && expected > 0 &&
+      Math.abs(actual - expected) <= Math.min(0.0001, Number.EPSILON * scale * 4));
+  if (total !== null && stock !== null && ncnr !== null && cut !== null &&
+      !matches(total, (stock + ncnr) * (cut / 100), total)) return { valid: false };
+  if (total !== null && residual !== null && cover !== null &&
+      !matches(residual, total * (1 - cover / 100), total)) return { valid: false };
+
+  const basis = stock !== null && ncnr !== null && cut !== null && cover !== null
+    ? { inventoryOnHand: stock, ncnrExposure: ncnr, forecastReductionPct: cut, terminationCoveragePct: cover }
+    : undefined;
+  if (ledgerless) return { valid: true, basis };
+  if (!basis || total === null || residual === null) return { valid: false };
   const evidence = record(inputs.inventoryReconciliation) as Partial<InventoryReconciliation>;
-  if (typeof evidence.grossStock !== "number" || typeof evidence.grossNcnr !== "number") return false;
+  if (typeof evidence.grossStock !== "number" || typeof evidence.grossNcnr !== "number") return { valid: false };
   const check = reconcileInventory(evidence.grossStock, evidence.grossNcnr, evidence.ledger);
   if (!check.ok || !check.evidence || check.inventoryOnHand !== inputs.inventoryOnHand ||
       check.ncnrExposure !== inputs.ncnrExposure ||
-      Object.entries(check.evidence).some(([k,v]) => evidence[k as keyof InventoryReconciliation] !== v)) return false;
-  const cut = finiteNumber(inputs.forecastReductionPct);
-  const cover = finiteNumber(inputs.terminationCoveragePct);
-  return cut !== null && cover !== null && cut >= 0 && cut <= 100 && cover >= 0 && cover <= 100 &&
-    total === (check.inventoryOnHand + check.ncnrExposure) * (cut / 100) &&
-    residual === total * (1 - cover / 100);
+      Object.entries(check.evidence).some(([k,v]) => evidence[k as keyof InventoryReconciliation] !== v)) return { valid: false };
+  return { valid: true, basis };
 }
 
 export function deriveEoWaterfall(
@@ -199,6 +220,7 @@ export function deriveEoWaterfall(
   let total: number | null = null;
   let customerLiable: number | null = null;
   let unrecovered: number | null = null;
+  let disputeBasis: DisputeBasis | undefined;
 
   if (run) {
     const inputs = record(run.inputs);
@@ -206,10 +228,13 @@ export function deriveEoWaterfall(
     total = finiteNumber(outputs.strandedInventoryExposure);
     unrecovered = finiteNumber(outputs.terminationExposure);
     const coveragePct = finiteNumber(inputs.terminationCoveragePct);
+    const inventory = checkInventory(inputs, total, unrecovered);
+    disputeBasis = inventory.basis;
     if ((total !== null && total < 0) ||
         (unrecovered !== null && (total === null || unrecovered < 0 || unrecovered > total)) ||
+        (outputs.strandedInventoryExposure != null && total === null) ||
         (outputs.terminationExposure != null && unrecovered === null) ||
-        (inputs.inventoryReconciliation !== undefined && !consistentInventory(inputs, total, unrecovered))) {
+        !inventory.valid) {
       warnings.push("Inconsistent stored E&O amounts or inventory evidence. Reconcile and rerun before use.");
       total = unrecovered = null;
     } else if (total !== null && total > 0 && inputs.inventoryReconciliation === undefined) {
@@ -236,7 +261,7 @@ export function deriveEoWaterfall(
     if (raw !== undefined && raw !== null && !(typeof raw === "string" && raw.trim() === "")) {
       const value = finiteNumber(raw);
       if (value === null || value < 0) warnings.push("The recorded disputed E&O amount is not a valid non-negative number and was not used.");
-      else if (unrecovered !== null && !validateDisputedEoAmount(value, unrecovered, 1e15).ok) warnings.push("The recorded disputed E&O amount exceeds the uncovered amount or has invalid precision and was not used.");
+      else if (unrecovered !== null && !validateDisputedEoAmount(value, unrecovered, 1e15, disputeBasis).ok) warnings.push("The recorded disputed E&O amount exceeds the uncovered amount or has invalid precision and was not used.");
       else if (unrecovered === null) warnings.push("A disputed E&O amount is recorded, but the unrecovered exposure is not determinable, so it was not used.");
       else disputed = value;
     }

@@ -69,7 +69,7 @@ export async function POST(request:Request){
       return Response.json({ok:false,error:"The economics result exceeds the supported modeling range."},{status:422});
     }
     // Optional disputed E&O contract fact. Validated here, stored with the other inputs, never defaulted.
-    const disputed=validateDisputedEoAmount((body as {disputedEoAmount?:unknown}).disputedEoAmount,result.terminationExposure,MAX_AMOUNT);
+    const disputed=validateDisputedEoAmount((body as {disputedEoAmount?:unknown}).disputedEoAmount,result.terminationExposure,MAX_AMOUNT,netInput);
     if(!disputed.ok)return Response.json({ok:false,error:disputed.error},{status:400});
     const storedInput: EconomicsRunInputs = { ...netInput };
     if (inventory.evidence) storedInput.inventoryReconciliation = inventory.evidence;

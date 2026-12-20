@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+from fractions import Fraction
 from itertools import product
 from pathlib import Path
 
@@ -155,6 +156,23 @@ def run():
     case(dispute=None)
     case(missing=True)
     case(persisted={"strandedInventoryExposure": 100, "terminationExposure": 120})
+    case(stock=100000, cover=0, persisted={"strandedInventoryExposure": 0, "terminationExposure": 0})
+    case(stock=10000, cover=99.9, dispute=10)
+    case(stock=10000, cover=99.900001, dispute=10)
+    # Independently compute the largest admissible whole-cent dispute and
+    # try both sides of that boundary against the actual JavaScript.
+    boundary_start = len(args)
+    expected = []
+    for stock, cut, cover in product(
+        [0, 0.01, 100.01, 10000, 100000000, 50000000000.11],
+        [0, 1e-7, 0.1, 22.7, 50, 99.99999999999999, 100],
+        [0, 1.1, 33.333, 50, 97.5, 99.9, 99.90000000000002, 100],
+    ):
+        balance = Fraction(str(stock)) * (Fraction(str(cut)) / 100) * (1 - Fraction(str(cover)) / 100)
+        limit = int(balance * 100)
+        for cents in (limit, limit + 1):
+            case(stock=stock, cut=cut, cover=cover, dispute=cents / 100)
+            expected.append(cents == limit)
     proc = subprocess.run(
         ["node", str(Path(__file__).with_name("eo_bridge.mjs"))],
         input=json.dumps(args),
@@ -188,7 +206,19 @@ def run():
             f"{len(grid)} valid disjoint scenarios with zero, partial or full dispute. Absolute tolerance USD 1e-8. esbuild {batch['esbuild']}, {batch['formula']}. First mismatch {bad[:1]}",
         )
     )
-    overlap, net, small, over, neg, absent, missing, corrupt = results[len(grid) :]
+    errors = [
+        (a, want, result)
+        for a, want, result in zip(args[boundary_start:], expected, results[boundary_start:], strict=True)
+        if result["accepted"] != want or (want and result["steps"]["disputed"] != a["dispute"])
+    ]
+    rows.append(row(
+        "EO-dispute-grid",
+        "live",
+        [672, 0],
+        [len(expected), len(errors)],
+        f"Exact rational comparison at the maximum dispute and one cent above it. First mismatch {errors[:1]}",
+    ))
+    overlap, net, small, over, neg, absent, missing, corrupt, legacy, full, excess = results[len(grid) : boundary_start]
     rows.extend(
         [
             row(
@@ -214,6 +244,33 @@ def run():
             ),
             row("EO-over", "live", False, over["accepted"], "USD 40.01 against USD 40.00 residual."),
             row("EO-negative", "live", False, neg["accepted"], "Negative dispute."),
+            row(
+                "EO-legacy-zero",
+                "live",
+                True,
+                all(v is None for v in amounts(legacy))
+                and any("Inconsistent" in w for w in legacy["warnings"]),
+                "Legacy run without a ledger reports zero despite USD 100,000 stock, full cut and zero coverage.",
+            ),
+            row(
+                "EO-dispute-boundary",
+                "live",
+                True,
+                full["accepted"]
+                and full["steps"]["total"] == 10000
+                and full["steps"]["disputed"] == 10
+                and full["steps"]["flex-risk"] == 0
+                and full["steps"]["customer-liable"] is not None
+                and abs(full["steps"]["customer-liable"] - 9990) <= 1e-8,
+                f"At 99.9% coverage the full USD 10 dispute must be accepted. Only computed customer liability uses the grid's USD 1e-8 tolerance. Received {full}",
+            ),
+            row(
+                "EO-dispute-fractional-overage",
+                "live",
+                False,
+                excess["accepted"],
+                "At 99.900001% coverage USD 10 exceeds the USD 9.9999 residual.",
+            ),
             row(
                 "EO-unknown",
                 "live",

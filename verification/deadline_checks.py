@@ -153,6 +153,19 @@ def _pipeline():
     )
     for name, text, expected, label in (
         ("friday", definition + notice, ["2026-01-06"], "Friday plus two weekdays"),
+        (
+            "coordinated",
+            definition + notice[:-1] + ", and Manufacturer shall give notice three (3) business days after January 5, 2026.",
+            ["2026-01-06", "2026-01-08"],
+            "Each party has its own count and trigger within the same sentence",
+        ),
+        (
+            "mixed",
+            effective + term + definition + notice
+            + " Manufacturer shall give written notice of termination thirty (30) days before the end of the initial term.",
+            ["2026-01-06", "2026-12-01"],
+            "A business-day notice and a calendar-day termination notice share a source line",
+        ),
         ("eo-after", definition + eo, ["2026-04-02"], "Two business days after quarter end"),
         (
             "eo-before",
@@ -206,7 +219,7 @@ def _pipeline():
         due = [
             e
             for e in out.calendar
-            if e.domain in ("notice", "excess_and_obsolete") and e.date is not None and e.operative
+            if e.domain in ("notice", "excess_and_obsolete", "termination") and e.date is not None and e.operative
         ]
         actual = sorted(e.date for e in due)
         sources = {f.id for f in out.facts if f.operative}

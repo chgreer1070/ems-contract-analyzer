@@ -104,6 +104,20 @@ const zero = await post({persist:false, inventoryOnHand:0, ncnrExposure:0});
 assert.equal(zero.result.terminationExposure, 0);
 console.log('PASS disjoint, prior recovery, partial overlap in cents and zero previews without persistence');
 
+// 10000 * (1 - 99.9 / 100) is just below 10 in binary64. The contract amount is exactly $10.
+const full = {inventoryOnHand:10000, ncnrExposure:0, inventoryLedger:'X,stock,10000,open',
+  forecastReductionPct:100, terminationCoveragePct:99.9, disputedEoAmount:10};
+const covered = await post(full);
+assert.equal(covered.disputedEoAmount,10);
+const highCoverage = deriveEoWaterfall({economicsRuns:[{id:covered.runId, inputs:JSON.parse(queries[1].args[2]), outputs:covered.result}]});
+assert.equal(highCoverage.steps.find(s => s.id === 'disputed').amount,10);
+assert.equal(highCoverage.steps.find(s => s.id === 'flex-risk').amount,0);
+await post({...full, disputedEoAmount:10.01},400);
+await post({...full, terminationCoveragePct:99.90000000000002},400);
+await post({...full, forecastReductionPct:99.99999999999999},400);
+await post({...full, terminationCoveragePct:0, forecastReductionPct:1e-7, disputedEoAmount:0.01},400);
+console.log('PASS exact full dispute at high coverage, real fractional-cent overages rejected');
+
 for (const changes of [
   {}, {persist:false}, {inventoryOnHand:0}, {ncnrExposure:0},
   {inventoryReconciliation:inputs.inventoryReconciliation}, {inventoryLedger:' '}, {inventoryLedger:overlap, inventoryOnHand:99999},

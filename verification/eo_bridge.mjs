@@ -30,7 +30,7 @@ const rows = JSON.parse(readFileSync(0,'utf8')).map(c => {
   };
   if (net.evidence && !c.persisted) inputs.inventoryReconciliation = net.evidence;
   const outputs = c.persisted ?? calculateEconomics(inputs);
-  const decision = validateDisputedEoAmount(c.dispute, outputs.terminationExposure, 1e15);
+  const decision = validateDisputedEoAmount(c.dispute, outputs.terminationExposure, 1e15, inputs);
   if (!decision.ok) return {accepted:false};
   if (decision.value !== null) inputs.disputedEoAmount = decision.value;
   const run = {id:'synthetic', inputs, outputs, review_status:'VALIDATED'};
