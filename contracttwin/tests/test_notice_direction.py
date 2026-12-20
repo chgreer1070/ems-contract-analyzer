@@ -75,3 +75,13 @@ The initial term continues until December 31, 2025.
     assert notices["1.2"].date == "2025-01-25" and "after" in notices["1.2"].description
     assert notices["1.3"].date is None and "cannot be determined" in notices["1.3"].description
     assert len({entry.id for entry in result.calendar}) == len(result.calendar)
+
+
+def test_recurring_quarter_notice_keeps_the_undated_reason() -> None:
+    result = _read(
+        "Customer shall give E&O notice fifteen (15) business days after the end of the calendar quarter."
+    )
+    (entry,) = result.calendar
+    assert entry.date is None
+    assert entry.basis == "The clause states the rule. It does not list every quarter-end."
+    assert entry.citations[0].section == "2.1"

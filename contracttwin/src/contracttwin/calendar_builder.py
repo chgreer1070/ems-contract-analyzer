@@ -196,7 +196,8 @@ def _business_day_notice(
             date=None,
             operative=notice.operative,
             citations=list(notice.citations),
-            basis="The cited clause states a business-day notice rule.",
+            basis=("The clause states the rule. It does not list every quarter-end."
+                   if quarter else "The cited clause states a business-day notice rule."),
             depends_on=[notice.id],
         )]
     entries: list[CalendarEntry] = []
