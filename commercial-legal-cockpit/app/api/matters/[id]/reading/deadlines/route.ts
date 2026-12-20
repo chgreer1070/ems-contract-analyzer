@@ -10,6 +10,7 @@ import {
   assertReadable,
   buildMatterReadingRequest,
   parseMatterReadingDocumentIds,
+  parseTypedQuarterEnd,
   projectReadingDeadlineWarnings,
   projectReadingDeadlines,
   readMatterReadingBody,
@@ -56,7 +57,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const serviceUrl = process.env.CONTRACTTWIN_CORE_URL;
     const apiKey = process.env.CONTRACTTWIN_API_KEY;
     if (!serviceUrl || !apiKey) return Response.json({ ok: false, error: "The reading service is not configured." }, { status: 503 });
-    const { baseDocumentId, amendmentDocumentIds } = parseMatterReadingDocumentIds(await readMatterReadingBody(request));
+    const body = await readMatterReadingBody(request);
+    const { baseDocumentId, amendmentDocumentIds } = parseMatterReadingDocumentIds(body);
+    const typedQuarterEnd = parseTypedQuarterEnd(body);
     const ids = [baseDocumentId, ...amendmentDocumentIds];
     const loadSources = () =>
       query<StoredDocument>(
@@ -126,7 +129,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     await assertSourcesUnchanged();
     const analysis = await analyzeAgreementText(
       serviceUrl,
-      { agreement_key: `matter-reading:${id}`, base: reading.base, amendments: reading.amendments },
+      {
+        agreement_key: `matter-reading:${id}`,
+        base: reading.base,
+        amendments: reading.amendments,
+        ...(typedQuarterEnd ? { typed_quarter_end: typedQuarterEnd } : {}),
+      },
       { apiKey },
     );
     await assertSourcesUnchanged();

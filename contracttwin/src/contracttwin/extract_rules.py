@@ -406,7 +406,7 @@ def _definitions(line: str, version: SectionVersion) -> list[Candidate]:
             meaning = re.sub(r"\. (?:the parties agree that )?public holidays are not excluded\.?$", "", meaning)
             rule = re.fullmatch(
                 r"(?:any|every|a) (?:calendar )?day,? (other than|except|excluding|including) "
-                r"(?:a )?saturday,? (?:and |or )?(?:a )?sunday(?:,? (?:and |or )?(?:public )?holidays)?\.?",
+                r"(?:a )?saturday,? (?:and |or )?(?:a )?sunday(?:,? (?:and |or )?(?:a )?(?:public )?holidays?)?\.?",
                 meaning,
             )
             if rule:
@@ -487,7 +487,15 @@ def _days(line: str, version: SectionVersion, warnings: list[str]) -> list[Candi
                 quarter = re.match(r"(?:the )?(?:end of (?:the )?)?(?:calendar )?quarter\b", target, re.I)
                 if quarter:
                     attributes["quarter_notice"] = True
-                    target = re.sub(r"^\s+ending\s+", "", target[quarter.end():], flags=re.I)
+                    rest = target[quarter.end():].strip(" ,")
+                    # A typed date may fill a recurring quarter-end. It must
+                    # never replace a failed date parse or a competing trigger.
+                    if (
+                        (not rest or re.match(r"^in which\b", rest, re.I))
+                        and not re.search(r"\b(?:or|whichever|unless|except)\b|\d", rest, re.I)
+                    ):
+                        attributes["quarter_input_eligible"] = True
+                    target = re.sub(r"^ending\s+", "", rest, flags=re.I)
                 dates = iter_dates(re.split(r",?\s+see also\b", target, maxsplit=1, flags=re.I)[0])
                 if len(dates) == 1 and dates[0][0] == 0 and not re.search(r"\b(?:or|whichever)\b", target, re.I):
                     attributes["anchor_date"] = dates[0][1].isoformat()

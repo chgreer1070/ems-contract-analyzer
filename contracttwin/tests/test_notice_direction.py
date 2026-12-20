@@ -138,3 +138,30 @@ def test_recurring_quarter_notice_keeps_the_undated_reason() -> None:
     assert entry.date is None
     assert entry.basis == "The clause states the rule. It does not list every quarter-end."
     assert entry.citations[0].section == "2.1"
+
+
+def test_typed_quarter_end_does_not_fill_a_second_named_or_ambiguous_trigger() -> None:
+    text = """1. Definitions
+
+1.1 "Business Day" means any day except Saturday and Sunday.
+
+2. Notices
+
+2.1 Customer shall give E&O notice two (2) business days after the end of the calendar quarter.
+For the quarter ending June 30, 2026, that E&O notice is due two (2) business days after June 30, 2026.
+2.2 Manufacturer shall give E&O notice two (2) business days after the end of the calendar quarter.
+2.3 Supplier shall give E&O notice two (2) business days after the quarter ending June 30, 2026 or September 30, 2026.
+"""
+    result = analyze(AnalysisRequest("Synthetic", text, [], typed_quarter_end="2026-03-31"))
+    assert [(e.citations[0].section, e.kind, e.date) for e in result.calendar if e.date] == [
+        ("2.1", "inference", "2026-07-02"), ("2.2", "assumption", "2026-04-02")
+    ]
+    assert any(e.citations[0].section == "2.3" and e.date is None for e in result.calendar)
+
+
+def test_typed_quarter_end_rejects_non_quarter_dates_in_the_reader() -> None:
+    import pytest
+
+    for value in ("2026-03-30", "2026-3-31"):
+        with pytest.raises(ValueError, match="YYYY-MM-DD"):
+            analyze(AnalysisRequest("Synthetic", "1. Notices", [], typed_quarter_end=value))

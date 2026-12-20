@@ -40,7 +40,7 @@ def main():
     for module, minimum in (
         (eo_checks, (3, 1, 13)),
         (pricing_checks, (5, 1, 16)),
-        (deadline_checks, (4, 2, 18)),
+        (deadline_checks, (4, 2, 19)),
         (projection_checks, (0, 0, 5)),
     ):
         cases = module.run()

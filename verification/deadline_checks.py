@@ -272,9 +272,40 @@ def _pipeline():
         )
 
 
+def _typed_quarter():
+    text = """1. Definitions
+
+1.1 "Business Day" means any day except Saturday and Sunday.
+
+2. Notices
+
+2.1 Customer shall give E&O notice two (2) business days before the end of the calendar quarter.
+2.2 Manufacturer shall give E&O notice two (2) business days after the end of the calendar quarter.
+2.3 Supplier shall give notice three (3) business days after shipment.
+2.4 Buyer shall give E&O notice two (2) business days before the calendar quarter ending June 30, 2026.
+2.5 Customer shall give E&O notice three (3) business days after the end of the calendar quarter or shipment.
+"""
+    out = analyze(AnalysisRequest("Synthetic", text, [], typed_quarter_end="2026-03-31"))
+    expected = [
+        ["2.1", "fact", None], ["2.1", "assumption", "2026-03-27"],
+        ["2.2", "fact", None], ["2.2", "assumption", "2026-04-02"],
+        ["2.3", "fact", None], ["2.4", "inference", "2026-06-26"], ["2.5", "fact", None],
+    ]
+    actual = [[e.citations[0].section, e.kind, e.date] for e in out.calendar]
+    for e in out.calendar:
+        if e.kind == "assumption" and (
+            "Your date, not from the contract" not in e.description or len(set(e.depends_on)) != 2
+            or not all(c.quote and c.quote in text for c in e.citations)
+        ):
+            actual.append("missing assumption evidence")
+    if any("2026-03-31" in f.statement for f in out.facts):
+        actual.append("user input promoted to a contract fact")
+    return row("DL-typed-quarter", "live", expected, actual, text)
+
+
 def run():
     rows = []
     for args in ((_add_business_days, 1, ""), (_subtract_business_days, -1, "back-")):
         rows.extend(_weekday_proof(*args))
         rows.extend(_matrix(*args))
-    return rows + list(_pipeline())
+    return rows + list(_pipeline()) + [_typed_quarter()]
