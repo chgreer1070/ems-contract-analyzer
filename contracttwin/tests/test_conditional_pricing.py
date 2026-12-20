@@ -79,6 +79,32 @@ def test_linked_condition_keeps_independent_price_and_other_terms():
     assert any(f.attributes.get("net_days") == 30 for f in result.facts)
 
 
+@pytest.mark.parametrize("prefix", [
+    "For orders of 1,000 units or more,",
+    "For orders of 1,000\nunits or more,",
+    "Subject to written approval by Buyer,",
+    "If Customer purchases 1,000 units,",
+])
+def test_forward_prefix_only_qualifies_next_price(prefix):
+    first = "Product NW-300 is priced at USD 5.00 per unit."
+    second = "Product NW-200 is priced at USD 4.00 per unit."
+    result = _read(f"{first}\n{prefix}\n{second}")
+    (rate,) = _rates(result)
+    assert rate.operative and rate.attributes["unit_price"] == "5.00"
+    assert rate.attributes["sku"] == "NW-300"
+    assert rate.citations[0].quote == "1.1 Unit Prices. " + first
+    assert any("Section 1.1 contains conditional" in w for w in result.warnings)
+    assert "No operative pricing term was found." not in result.warnings
+
+
+def test_forward_prefix_does_not_erase_a_completed_condition_on_prior_price():
+    result = _read(
+        NAMED + ".\nThis price requires approval.\nFor orders of 1,000 units or more,\n"
+        "Product NW-200 is priced at USD 4.00 per unit."
+    )
+    assert not _rates(result)
+
+
 def test_conditional_amendment_does_not_revive_old_rate():
     replacement = "1.1 Prices. " + GENERAL + " for orders of 5,000+ units."
     amendment = (

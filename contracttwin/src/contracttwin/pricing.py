@@ -94,6 +94,7 @@ _GROUP_PRICE = re.compile(
     r"|(?P<shared>both|these|all)\s+(?:unit\s+)?(?:prices|rates))\b",
     re.IGNORECASE,
 )
+_FORWARD_PREFIX = re.compile(r"^\s*(?:for\s+orders?|if|provided|subject\s+to|effective)\b", re.I)
 _TABLE_LINE = re.compile(r"\||\t|\S\s{3,}\S")
 
 
@@ -150,7 +151,7 @@ def conditional_price_lines(text: str, warnings: list[str], section: str) -> set
         if _AMOUNT.search(line) and (_PRICE_WORDS.search(line) or _amount_per_unit(line))
     ]
     withheld: set[int] = set()
-    # A group restriction can wrap over several lines. Stop at a new price
+    # A restriction can wrap over several lines. Stop at a new price
     # or a sentence boundary so we never import a separate obligation.
     price_rows = set(indexes)
     start = 0
@@ -162,9 +163,18 @@ def conditional_price_lines(text: str, warnings: list[str], section: str) -> set
         first, start = start, i + 1
         line = " ".join(lines[first:i + 1])
         group = _GROUP_PRICE.search(line)
-        if not group or not _conditional(line, group_only=True):
+        if (
+            not group and first > 0 and first not in price_rows and i + 1 in price_rows
+            and lines[first - 1].rstrip().endswith((".", "?", "!", ";"))
+            and line.rstrip().endswith((",", ":")) and _FORWARD_PREFIX.match(line)
+            and _conditional(line)
+        ):
+            # A new introductory phrase after a completed price belongs
+            # to the next rate only. Leave the cited text unchanged.
+            withheld.add(i + 1)
+        elif not group or not _conditional(line, group_only=True):
             continue
-        if group["forward"]:
+        elif group["forward"]:
             withheld.update(index for index in indexes if index >= i)
         elif group["backward"]:
             withheld.update(index for index in indexes if index <= i)

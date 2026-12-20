@@ -122,7 +122,7 @@ def _model():
     ]
 
 
-def _read(name, wording, expected_rate=None, *, amend=False):
+def _read(name, wording, expected_rate=None, *, amend=False, mixed=False):
     prefix = "1.1 Prices. "
     base_wording = "The unit price for product NW-100 is USD 4.00 per unit." if amend else wording
     base = "1. Pricing\n\n" + prefix + base_wording + "\n"
@@ -153,19 +153,20 @@ def _read(name, wording, expected_rate=None, *, amend=False):
         "current_clause_verbatim": True,
         "superseded_prices": ["4.00"] if amend else [],
     }
-    expected["conditional_price_review"] = expected_rate is None
+    expected["conditional_price_review"] = expected_rate is None or mixed
     actual["conditional_price_review"] = any(
         "Section 1.1 " in warning and "conditional" in warning.lower() and "review" in warning.lower()
         for warning in output.warnings
     )
     if expected_rate:
+        rate_quote = prefix + (wording.splitlines()[0] if mixed else wording)
         expected["price_and_source_match"] = True
         actual["price_and_source_match"] = len(active) == 1 and all(
             f.attributes.get("currency") == "USD"
             and f.attributes.get("per_unit") is True
             and f.attributes.get("sku") == "NW-100"
             and any(
-                c.document_id == doc and c.section == "1.1" and c.quote == prefix + wording
+                c.document_id == doc and c.section == "1.1" and c.quote == rate_quote
                 for c in f.citations
             )
             for f in active
@@ -201,6 +202,12 @@ def run():
         _read("linked", p + ". " + link),
         _read("wrapped", p + ".\n" + link),
         _read("separate-moq", p + ".\nMOQ: 1,000 units."),
+        _read(
+            "forward-prefix",
+            p + ".\nFor orders of 1,000 units or more,\nProduct NW-200 is priced at USD 4.00 per unit.",
+            "3.25",
+            mixed=True,
+        ),
         _read(
             "shared-approval",
             p + ".\nProduct NW-200 is priced at USD 4.00 per unit.\nThese prices require\nprior written approval.",

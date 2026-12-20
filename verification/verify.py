@@ -39,7 +39,7 @@ def main():
     results = []
     for module, minimum in (
         (eo_checks, (3, 1, 13)),
-        (pricing_checks, (5, 1, 13)),
+        (pricing_checks, (5, 1, 14)),
         (deadline_checks, (4, 2, 18)),
         (projection_checks, (0, 0, 5)),
     ):
