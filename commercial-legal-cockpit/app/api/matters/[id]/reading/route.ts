@@ -5,7 +5,7 @@ import { accessErrorResponse, requireMatterAccess } from "@/lib/access";
 import { ContractTwinRequestError, analyzeAgreementText } from "@/lib/contracttwinCoreClient";
 import { databaseConfigured, query } from "@/lib/db";
 import { extractMatterDocxOperativeText } from "@/lib/matterDocxOperativeText";
-import { MatterReadingError, assertReadable, projectReadingCitations, projectReadingDeadlines, projectReadingFacts, buildMatterReadingRequest, type MatterReadingDocument } from "@/lib/matterDocumentReading.mjs";
+import { MatterReadingError, assertReadable, projectReadingCalendar, projectReadingCitations, projectReadingDeadlines, projectReadingFacts, buildMatterReadingRequest, type MatterReadingDocument } from "@/lib/matterDocumentReading.mjs";
 import { internalErrorResponse } from "@/lib/safeErrors";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -176,6 +176,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       operativeStatusUncertain: analysis.warnings.length > 0 || reading.notes.length > 0 || extractionWarnings.length > 0,
       documents: reading.documents,
       facts,
+      calendar: projectReadingCalendar(analysis, reading.documents),
       deadlines,
       impacts: analysis.exposure.domains.flatMap((domain) =>
         domain.impacts.map((impact) => ({

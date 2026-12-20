@@ -72,6 +72,21 @@ export function projectReadingFacts(
   analysis: ContractTwinAnalysis,
   documents: Array<{ id: string; filename: string; serviceName: string }>,
 ): Array<ContractTwinAnalysis["facts"][number] & { citations: ProjectedReadingCitation[] }>;
+export type MatterReadingCalendarEntry = {
+  id: string;
+  kind: StatementKind;
+  domain: string;
+  description: string;
+  date: string | null;
+  operative: boolean;
+  basis: string;
+  depends_on: string[];
+  citations: ProjectedReadingCitation[];
+};
+export function projectReadingCalendar(
+  analysis: ContractTwinAnalysis,
+  documents: Array<{ id: string; filename: string; serviceName: string }>,
+): MatterReadingCalendarEntry[];
 export function projectReadingDeadlines(
   analysis: ContractTwinAnalysis,
   documents: Array<{ id: string; filename: string; serviceName: string }>,

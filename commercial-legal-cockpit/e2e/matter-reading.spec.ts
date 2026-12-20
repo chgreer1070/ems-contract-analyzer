@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import { analyzeAgreementText } from "../lib/contracttwinCoreClient";
 import {
   buildMatterReadingRequest,
+  projectReadingCalendar,
   projectReadingCitations,
   projectReadingDeadlineWarnings,
   projectReadingDeadlines,
@@ -370,6 +371,7 @@ test("notice deadlines show Harborline amended, base-only, missing business day,
         operativeStatusUncertain: analysis.warnings.length > 0 || req.notes.length > 0,
         documents: req.documents,
         facts: projectReadingFacts(analysis, req.documents),
+        calendar: projectReadingCalendar(analysis, req.documents),
         deadlines: projectReadingDeadlines(analysis, req.documents),
         impacts: analysis.exposure.domains.flatMap((domain) =>
           domain.impacts.map((impact) => ({
