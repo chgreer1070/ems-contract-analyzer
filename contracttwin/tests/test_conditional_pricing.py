@@ -17,6 +17,25 @@ def _rates(out):
     return [f for f in out.facts if "unit_price" in f.attributes]
 
 
+@pytest.mark.parametrize("locator", ["1.1", "1.1.", "12.3.4", "3."])
+@pytest.mark.parametrize("label", ["Product", "Part Number", "Item"])
+def test_numbered_price_is_not_a_quantity_threshold(locator, label):
+    clause = f"{locator} {label} NW-300 is priced at USD 5.00 per unit."
+    result = analyze(AnalysisRequest("Synthetic", "1. Pricing\n\n" + clause, []))
+    (rate,) = _rates(result)
+    assert rate.attributes["unit_price"] == "5.00" and rate.attributes["sku"] == "NW-300"
+    assert rate.operative and rate.citations[0].quote == clause
+    assert not any("conditional" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("prefix", ["1.1 1000 units:", "1000 units:", "1.1 For orders over 1000 parts,"])
+def test_genuine_quantity_prefix_remains_held(prefix):
+    clause = f"{prefix} Product NW-300 is priced at USD 5.00 per unit."
+    result = analyze(AnalysisRequest("Synthetic", "1. Pricing\n\n" + clause, []))
+    assert not _rates(result)
+    assert any("conditional" in warning for warning in result.warnings)
+
+
 @pytest.mark.parametrize("price", [NAMED, GENERAL])
 @pytest.mark.parametrize(
     "template",

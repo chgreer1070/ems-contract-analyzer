@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from contracttwin.segment import match_heading
 from contracttwin.textutil import trailing_number_words
 
 # A currency written in the text, then the amount. "US$" before "$" so it is not split.
@@ -125,8 +126,6 @@ def _conditional(context: str, *, group_only: bool = False) -> bool:
     # Work on a copy. Never normalize the citation or break a decimal or
     # abbreviated unit at its period. Keep separate forecast and payment
     # obligations from imposing a condition on an unrelated price.
-    # "2.1 Unit Prices" is a section heading, not a one-unit threshold.
-    context = re.sub(r"^(\[text box\] )*\d+(?:\.\d+)*\.?\s+(?=unit\s+prices?\b)", "", context, flags=re.IGNORECASE)
     context = re.sub(r"\b(pcs?|ea|qty|No)\.(?=\s)", r"\1", context, flags=re.IGNORECASE)
     boundaries = r"[.!?](?:\s+|$)|;|\band\s+(?=\w+\s+(?:shall|must|will)\b)"
     for phrase in re.split(boundaries, context, flags=re.IGNORECASE):
@@ -146,6 +145,14 @@ def conditional_price_lines(text: str, warnings: list[str], section: str) -> set
     """Include wrapped qualifiers on either side, bounded by the section and neighboring prices."""
 
     lines = text.split("\n")
+    # In "1.1 Product NW-300" the final 1 belongs to the locator. Reuse
+    # the parsed heading, but retain bare counts such as "1000 units:".
+    heading = match_heading(lines[0])
+    if heading and heading["num"] == section and (
+        "." in heading["num"] or heading.string.startswith(section + ".")
+        or re.match(r"unit\s+prices?\b", heading["title"], re.I)
+    ):
+        lines[0] = heading["title"]
     indexes = [
         i for i, line in enumerate(lines)
         if _AMOUNT.search(line) and (_PRICE_WORDS.search(line) or _amount_per_unit(line))

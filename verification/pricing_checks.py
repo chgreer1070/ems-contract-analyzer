@@ -122,8 +122,7 @@ def _model():
     ]
 
 
-def _read(name, wording, expected_rate=None, *, amend=False, mixed=False):
-    prefix = "1.1 Prices. "
+def _read(name, wording, expected_rate=None, *, amend=False, mixed=False, prefix="1.1 Prices. "):
     base_wording = "The unit price for product NW-100 is USD 4.00 per unit." if amend else wording
     base = "1. Pricing\n\n" + prefix + base_wording + "\n"
     changes = []
@@ -190,6 +189,8 @@ def run():
     link = "This price applies only for orders of 1,000+ units."
     return _model() + [
         _read("flat", p + ".", "3.25"),
+        _read("numbered-product", "Product NW-100 is priced at USD 3.25 per unit.", "3.25", prefix="1.1 "),
+        _read("numbered-threshold", "1000 units: Product NW-100 is priced at USD 3.25 per unit.", prefix="1.1 "),
         _read("independent", p + " regardless of order volume.", "3.25"),
         _read("inclusive", plus),
         _read("strict", p + " only for orders exceeding 1,000 units."),
