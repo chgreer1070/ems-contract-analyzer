@@ -98,6 +98,33 @@ On the Harborline sample, a correct reading shows:
 
 Facts, inferences, and assumptions are separate items. They are not mixed into one unlabeled paragraph.
 
+## Unit prices
+
+A unit price is read from one line, and the citation quotes that whole line. The amount needs a written currency: `USD`, `US$`, or `$`. A bare number is never a price. `USD` and `US$` are recorded as `currency: "USD"`. A bare `$` is recorded as `currency: "$"` because the text does not say which dollar. `currency_as_written` keeps the exact symbol.
+
+These phrasings are read:
+
+| Example | What is recorded |
+| --- | --- |
+| `The unit price for product NW-100 is USD 12.40 per unit.` | The original sentence, read exactly as before: `sku`, `unit_price`, `currency`, `per_unit`. |
+| `The Unit Price for each Product shall be USD 10.50.` | `unit_price` 10.50, `price_scope: "all_products"`, no `sku`. |
+| `Customer shall buy assembly PCBA-200 at a price of $3.25 per unit.` | `sku` PCBA-200, `per_unit: true`, currency `$`. |
+| `Customer shall pay US$4.25 each for the Products.` | `per_unit: true`, currency USD. |
+| `"Unit Price" means $1.0125 per unit for Product NW-300.` | `sku` NW-300. Up to four decimal places are kept. |
+| `The Products are priced at USD 2,450.00 each.` | `unit_price` 2450.00. |
+| `... ten dollars and fifty cents ($10.50) per unit.` | Read only when the words agree with the digits. Otherwise the price is dropped with a warning. |
+
+The words must say it is a price ("unit price", "price", "priced at", "pricing"), or the amount must be followed by "per unit", "each", "per piece", "per Product", or "/unit". A `sku` is recorded only when the text names one after "product", "Product", "SKU", "part number", "P/N", "assembly", or "item", and the name contains a digit. Otherwise `sku` is left out, and `price_scope` is `all_products` ("each Product", "the Products") or `unspecified`. `per_unit` is true only when the text states a per-unit basis, so "USD 40.00 per thousand" is a price but not a per-unit price.
+
+These are not read as unit prices:
+
+- Amounts next to cap, liability, "not to exceed", "up to", minimum, maximum, fee, NRE, tooling, setup, damages, penalty, exposure, deposit, credit, rebate, refund, interest, late, total, aggregate, value, budget, insurance, or indemnity.
+- Amounts described as former, previous, no longer in force, or superseded.
+- A line with more than one price that reads like tiered or volume pricing. It gets a warning.
+- A price table: a line that sets out an amount in columns (`|`, a tab, or wide spacing). It gets one warning per section. Pricing exhibits and schedules are a later step.
+
+A price in a section that a later amendment replaced is kept and marked not operative, like any other term.
+
 ## Amendment order
 
 Each amendment is applied by the effective date written in that amendment. The line that counts names "Amendment Effective Date" and the date that label names. That is the date written immediately before the label, as in (the "Amendment Effective Date"), when "as of" or "entered into" introduces it. A date for the original agreement on the same line does not place the amendment. If more than one date on that line could be the label, the reading stops. The first such date places the amendment. A later repeat of that label, including one inside replacement text, does not move it. The order of the files does not set the order, and neither does a date typed in beside the file. If an amendment does not state an effective date, the reading stops and says which amendment and why. If two amendments state the same effective date, the reading stops and says the order is ambiguous. It does not guess by file order. If the typed date and the written date disagree, the reading says so and still uses the written date. A sentence that says a section "is deleted and replaced in its entirety," or that a definition "is deleted and replaced," replaces that section. A later amendment wins over an earlier one on the same section. Sections the amendment does not mention stay as they were. Old text is kept and marked not operative. A survival sentence such as "Sections 3, 4, 5, and 7 survive" marks those operative sections.
@@ -124,7 +151,24 @@ PDF tables are read with pdfplumber. A page with no machine-readable text is fla
 
 ## Cockpit
 
-The cockpit file `commercial-legal-cockpit/lib/contracttwinCoreClient.ts` can POST text to this service when it is given the service key. A matter screen can open the made-up Harborline sample at `/reading`. The matter screen does not call this client and does not send the matter's documents. The sample response is not a legal-reliance record.
+The cockpit file `commercial-legal-cockpit/lib/contracttwinCoreClient.ts` can POST text to this service when it is given the service key. A matter screen can open the made-up Harborline sample at `/reading`.
+
+A matter screen can also read its own stored documents. The "Read this matter's documents" panel posts to `/api/matters/[id]/reading`, which checks that the person can view the matter, loads the chosen base agreement and amendments, confirms each file still matches its verified hash, and sends the extracted text to this service. Only server-verified, clean, plain-text or PDF files are read. Word files stay evidence and are not sent. The panel shows the cited facts, the notice calendar, and the exposure lines. Neither the sample response nor a matter reading is saved as a decision or a legal-reliance record.
+
+## Notice calendar
+
+Each calendar entry has an ISO-8601 `date` (`YYYY-MM-DD`) or `null`, a plain `description`, a `basis` that says how the date was found or why there is none, the `citations` it rests on, and the `depends_on` fact IDs. A date is given only when the text states it, or when it can be counted from dates and day counts the text states. Otherwise the entry is undated and says why.
+
+| Entry | Dated when | Otherwise |
+| --- | --- | --- |
+| Effective date, term end, amendment effective dates | The text states the date. | Not listed. |
+| Price-adjustment notice (`notice_days_before_anniversary`) | The effective date and term end are both stated. One entry per anniversary, counted in calendar days. | Undated: the effective date or term end is missing. |
+| Business-day notice (`notice_business_days`) | The text names the anchor date and defines business days as Monday to Friday with no holidays removed. | A recurring rule entry, plus an undated entry when the business-day meaning or holiday list is missing. |
+| Termination notice (`termination_notice_days`) | The sentence counts the notice back from the end of the term (for example "ninety (90) days before the expiration of the then-current term") and the term end is stated. The date is the term end minus the stated days. | Undated: the notice runs back from a termination date the terminating party chooses. |
+| End-of-life notice (`eol_notice_days`) | Same term-end rule as termination. | Undated: it runs back from an end-of-life or last-time-buy date the text does not state. |
+| Other day-count notice (`notice_days`) | Same term-end rule as termination. | Undated: the text states no dated event to count it from. |
+
+A termination or end-of-life sentence also yields a general `notice_days` fact. The calendar keeps one entry for that sentence, under the more specific type. Superseded and conflicting notice facts are left off. When a dated term-end notice mentions renewal, only the stated term end is dated, because a renewal term ends on a date the text does not state. A term written only as a length ("three (3) years from the Effective Date") is not turned into a term end, so a notice tied to it stays undated. Counted dates are inferences, and each one is quote-checked like any other derived statement.
 
 ## What this is not
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from pathlib import Path
 from zipfile import ZipFile
 
 from contracttwin.ingest import extract_upload
@@ -226,3 +227,158 @@ def test_business_day_date_is_not_counted_when_the_meaning_is_missing() -> None:
     result = analyze(AnalysisRequest(base_name="Undefined business day", base_text=text, amendments=[]))
     assert not any(entry.date == "2025-07-14" for entry in result.calendar)
     assert any(entry.date is None and "cannot be determined" in entry.description for entry in result.calendar)
+
+
+_TERM_PREAMBLE = """TERM AGREEMENT
+
+This Agreement is entered into as of January 15, 2024 (the "Effective Date"), by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.
+
+The initial term begins on the Effective Date and continues until January 14, 2027.
+"""
+
+_NO_TERM_END_PREAMBLE = """TERM AGREEMENT
+
+This Agreement is entered into as of January 15, 2024 (the "Effective Date"), by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.
+"""
+
+
+def _calendar_for(text: str):
+    result = analyze(AnalysisRequest(base_name="Notice periods", base_text=text, amendments=[]))
+    return result
+
+
+def _entries_citing(result, words: str):
+    return [entry for entry in result.calendar if any(words in citation.quote for citation in entry.citations)]
+
+
+def test_termination_notice_tied_to_the_stated_term_end_is_dated() -> None:
+    clause = (
+        "4.1 Non-Renewal. Either party may terminate this Agreement by written notice at least "
+        "ninety (90) days before the expiration of the then-current term."
+    )
+    result = _calendar_for(f"{_TERM_PREAMBLE}\n4. Termination\n\n{clause}\n")
+    entries = _entries_citing(result, "4.1 Non-Renewal")
+    # The sentence yields a termination fact and a general notice fact. Only one entry is kept.
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.date == "2026-10-16"
+    assert entry.kind == "inference"
+    assert entry.domain == "termination"
+    assert entry.operative is True
+    assert "90 days before" in entry.description
+    assert "renewal term" in entry.basis
+    quotes = [citation.quote for citation in entry.citations]
+    assert clause in quotes
+    assert any("January 14, 2027" in quote for quote in quotes)
+    source = next(fact for fact in result.facts if fact.attributes.get("termination_notice_days") == 90)
+    term_end = next(fact for fact in result.facts if fact.attributes.get("date_role") == "term_end")
+    assert entry.depends_on == [source.id, term_end.id]
+    derived = [fact for fact in result.facts if fact.attributes.get("date_role") == "termination_notice"]
+    assert len(derived) == 1
+    assert derived[0].kind == "inference"
+    assert derived[0].attributes["date"] == "2026-10-16"
+
+
+def test_termination_notice_before_a_chosen_termination_date_stays_undated() -> None:
+    clause = (
+        "4.1 Convenience. Either party may terminate this Agreement for convenience by written notice "
+        "at least ninety (90) days before the termination date."
+    )
+    result = _calendar_for(f"{_TERM_PREAMBLE}\n4. Termination\n\n{clause}\n")
+    entries = _entries_citing(result, "4.1 Convenience")
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.date is None
+    assert entry.kind == "fact"
+    assert entry.domain == "termination"
+    assert "90 days" in entry.description
+    assert "no calendar date can be determined" in entry.description
+    assert entry.citations[0].quote == clause
+
+
+def test_term_end_notice_without_a_stated_term_end_stays_undated() -> None:
+    clause = (
+        "4.1 Non-Renewal. Either party may terminate this Agreement by written notice at least "
+        "ninety (90) days before the expiration of the initial term."
+    )
+    result = _calendar_for(f"{_NO_TERM_END_PREAMBLE}\n4. Termination\n\n{clause}\n")
+    entries = _entries_citing(result, "4.1 Non-Renewal")
+    assert len(entries) == 1
+    assert entries[0].date is None
+    assert "does not state when the term ends" in entries[0].description
+    assert not any(fact.attributes.get("date_role") == "termination_notice" for fact in result.facts)
+
+
+def test_end_of_life_notice_tied_to_the_stated_term_end_is_dated() -> None:
+    clause = (
+        "5.2 End of Life. Manufacturer shall give written notice of end-of-life at least one hundred eighty (180) "
+        "days before the expiration of the initial term."
+    )
+    result = _calendar_for(f"{_TERM_PREAMBLE}\n5. Supply\n\n{clause}\n")
+    entries = _entries_citing(result, "5.2 End of Life")
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.date == "2026-07-18"
+    assert entry.kind == "inference"
+    assert entry.description.startswith("End-of-life notice for the term ending 2027-01-14")
+
+
+def test_end_of_life_notice_before_a_last_time_buy_date_stays_undated() -> None:
+    text = (Path(__file__).parent / "fixtures" / "cedarline_terms.txt").read_text(encoding="utf-8")
+    result = _calendar_for(text)
+    entries = _entries_citing(result, "5.2 End of Life")
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.date is None
+    assert entry.description.startswith("End-of-life notice period is 180 days.")
+    assert "last-time-buy date the text does not state" in entry.description
+
+
+def test_general_notice_period_tied_to_the_stated_term_end_is_dated() -> None:
+    clause = (
+        "6.1 Quality Changes. Manufacturer shall give written notice at least sixty (60) days prior to the end "
+        "of the initial term of any change to its quality system."
+    )
+    result = _calendar_for(f"{_TERM_PREAMBLE}\n6. Quality\n\n{clause}\n")
+    entries = _entries_citing(result, "6.1 Quality Changes")
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.date == "2026-11-15"
+    assert entry.kind == "inference"
+    assert entry.domain == "notice"
+    assert "renewal" not in entry.basis
+
+
+def test_general_notice_period_with_no_anchor_stays_undated() -> None:
+    clause = "6.1 Quality Changes. Manufacturer shall give written notice at least sixty (60) days before any change to its quality system."
+    result = _calendar_for(f"{_TERM_PREAMBLE}\n6. Quality\n\n{clause}\n")
+    entries = _entries_citing(result, "6.1 Quality Changes")
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.date is None
+    assert entry.domain == "notice"
+    assert entry.description.startswith("Notice period is 60 days.")
+    assert "does not state a dated event" in entry.description
+
+
+def test_superseded_notice_periods_are_left_off_the_calendar() -> None:
+    base = f"""{_TERM_PREAMBLE}
+4. Termination
+
+4.1 Convenience. Either party may terminate this Agreement for convenience by written notice at least thirty (30) days before the termination date.
+"""
+    amendment = """AMENDMENT
+
+This Amendment is entered into as of March 1, 2025 (the "Amendment Effective Date").
+
+A. Section 4.1 of the Agreement is deleted and replaced in its entirety with the following:
+
+4.1 Convenience. Either party may terminate this Agreement for convenience by written notice at least sixty (60) days before the termination date.
+"""
+    result = analyze(
+        AnalysisRequest(base_name="Base", base_text=base, amendments=[("Amendment 1", amendment, None)])
+    )
+    periods = [entry for entry in result.calendar if entry.domain == "termination"]
+    assert len(periods) == 1
+    assert "60 days" in periods[0].description
+    assert periods[0].date is None

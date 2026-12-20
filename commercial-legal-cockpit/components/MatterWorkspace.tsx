@@ -162,7 +162,7 @@ export default function MatterWorkspace({matterId}:{matterId:string}){
   };
 
   const latestEcon=data?.economicsRuns?.[0];
-  const eoWaterfall=useMemo(()=>data?deriveEoWaterfall({economicsRuns:data.economicsRuns||[],terms:data.terms||[],findings:data.findings||[]}):null,[data]);
+  const eoWaterfall=useMemo(()=>data?deriveEoWaterfall({economicsRuns:data.economicsRuns||[],terms:data.terms||[],findings:data.findings||[],agreementVersions:data.agreementVersions||[]}):null,[data]);
   const permissions:Permissions={...noPermissions,...(data?.permissions||{})};
   const attestationFor=(scopeType:string,scopeId:string)=>data?.analysisAttestations?.find((item:any)=>item.scope_type===scopeType&&(item.analysis_run_id===scopeId||item.processing_job_id===scopeId));
   const termById=useMemo(()=>new Map((data?.terms||[]).map((term:any)=>[term.id,term])),[data]);

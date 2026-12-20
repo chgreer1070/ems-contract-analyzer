@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from contracttwin.precedence import Ledger, SectionVersion
+from contracttwin.pricing import looks_like_price_table, read_prices
 from contracttwin.quote_check import Candidate
 from contracttwin.segment import match_heading
 from contracttwin.terms import term_candidates
@@ -138,6 +139,8 @@ def _section_facts(version: SectionVersion, warnings: list[str]) -> list[Candida
         found.extend(_days(line, version, warnings))
         found.extend(_percents(line, version, warnings))
         price = PRICE_RE.search(line)
+        if price is None:
+            found.extend(_broad_prices(line, version, warnings))
         if price and not _span_is_historical(line, price.start(), price.end()):
             per_unit = "per unit" in line.lower()
             amount = price.group("amount")
@@ -272,6 +275,45 @@ def _citation_locator(section_number: str, line: str) -> tuple[str | None, str]:
     if locator is None:
         return None, line
     return locator, body
+
+
+def _broad_prices(line: str, version: SectionVersion, warnings: list[str]) -> list[Candidate]:
+    """Unit prices in other phrasings. The original "unit price for product" sentence is read above."""
+
+    if looks_like_price_table(line):
+        message = (
+            f"Section {version.number} looks like a price table. Prices in tables are not read yet, "
+            "so no unit price was taken from it."
+        )
+        if message not in warnings:
+            warnings.append(message)
+        return []
+    found: list[Candidate] = []
+    # read_prices skips amounts the text calls former or superseded.
+    for reading in read_prices(line, warnings, version.number):
+        attributes: dict[str, str | int | float | bool | None] = {
+            "unit_price": reading.amount,
+            "currency": reading.currency,
+            "currency_as_written": reading.written_currency,
+            "per_unit": reading.per_unit,
+            "price_scope": reading.scope,
+        }
+        if reading.sku is not None:
+            attributes["sku"] = reading.sku
+        found.append(
+            Candidate(
+                kind="fact",
+                domain="pricing",
+                statement=reading.statement,
+                operative=version.operative,
+                section=version.number,
+                document_id=version.document_id,
+                document_name=version.document_name,
+                quote=line,
+                attributes=attributes,
+            )
+        )
+    return found
 
 
 def _definitions(line: str, version: SectionVersion) -> list[Candidate]:
