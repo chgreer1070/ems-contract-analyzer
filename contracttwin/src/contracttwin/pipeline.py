@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from contracttwin.calendar_builder import build_calendar
 from contracttwin.exposure import build_exposure
-from contracttwin.extract_rules import cross_references, extract_rules
+from contracttwin.extract_rules import CROSS_RE, cross_references, extract_rules
 from contracttwin.llm import Extractor, ExtractorUnavailable
 from contracttwin.models import (
     DISCLAIMER,
@@ -97,6 +97,7 @@ def analyze(request: AnalysisRequest) -> AgreementAnalysis:
         facts,
         by_id,
         typed_quarter_end=request.typed_quarter_end,
+        amendment_dates=ledger.amendment_dates,
     )
     warnings.extend(calendar_warnings)
     facts.extend(derived)
@@ -256,33 +257,15 @@ def _references(ledger: Ledger, by_id: dict[str, tuple[str, str]]) -> list[Cross
         for version in group:
             if not version.operative:
                 continue
-            for target, line in cross_references(version):
+            for target, line, citations in cross_references(version):
                 key = (version.number, target, line)
-                document_id = version.document_id
-                cited = version
-                if version.line_sources is not None:
-                    # Only an unchanged line is written in a document; cite it there.
-                    source = next(
-                        (
-                            sources[0]
-                            for raw, sources in zip(version.text.split("\n"), version.line_sources)
-                            if raw == line and len(sources) == 1 and sources[0][3] == line
-                        ),
-                        None,
-                    )
-                    if source is None:
-                        continue
-                    document_id = source[0]
-                    cited = SectionVersion(
-                        number=version.number,
-                        title=version.title,
-                        text=line,
-                        document_id=source[0],
-                        document_name=source[1],
-                        operative=True,
-                    )
-                if key in seen or line not in by_id[document_id][1]:
+                if key in seen:
                     continue
+                if not citations or any(not c.quote or c.quote not in by_id[c.document_id][1] for c in citations):
+                    raise RuntimeError(f"Section {version.number} reference lacks verbatim evidence.")
+                # A payment-only change leaves the original reference intact.
+                # A partial replacement may need the entire chain to show the new target.
+                primary = next((c for c in citations if target in CROSS_RE.findall(c.quote)), citations[0])
                 seen.add(key)
                 references.append(
                     CrossReference(
@@ -291,8 +274,9 @@ def _references(ledger: Ledger, by_id: dict[str, tuple[str, str]]) -> list[Cross
                         to_section=target,
                         resolved=target in known,
                         operative=True,
-                        document_id=document_id,
-                        citation=_cite(cited, quote=line),
+                        document_id=primary.document_id,
+                        citation=primary,
+                        citations=citations,
                     )
                 )
     return references

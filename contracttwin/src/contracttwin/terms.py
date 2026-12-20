@@ -30,6 +30,27 @@ THIRD_PARTY_RE = re.compile(r"third[-\s]party", re.IGNORECASE)
 CAPPED_RE = re.compile(r"shall not exceed|not exceed|subject to the liability cap|liability cap", re.IGNORECASE)
 
 
+_BEFORE_TERM_END = re.compile(
+    r"\s*(?:['’]?\s*(?:prior\s+)?(?:written\s+)?notice\s+)?(?:before|prior\s+to)\s+"
+    r"(?:the\s+)?(?:scheduled\s+)?(?:expiration|expiry|end)\s+of\s+"
+    r"(?:the\s+|this\s+)?(?:initial\s+|then[-\s]current\s+|current\s+)?(?:term|agreement)\b",
+    re.IGNORECASE,
+)
+_RENEWS = re.compile(r"\brenew|then[-\s]current", re.IGNORECASE)
+
+
+def period_anchor(line: str, days: re.Match[str]) -> dict[str, bool]:
+    """Read the trigger next to this count, before replacing the line with its source citations."""
+    anchor = _BEFORE_TERM_END.match(line, days.end())
+    if not anchor:
+        return {}
+    tail = re.split(r"[.;]", line[anchor.end():], maxsplit=1)[0]
+    if re.match(r"\s*,?\s*(?:or|whichever)\b", tail, re.IGNORECASE):
+        return {"ambiguous_term_end": True}
+    prefix = re.split(r"[.;]", line[:days.end()])[-1]
+    return {"before_term_end": True, "mentions_renewal": bool(_RENEWS.search(prefix + anchor[0] + tail))}
+
+
 def term_candidates(line: str, version: SectionVersion, warnings: list[str]) -> list[Candidate]:
     if len(line.strip()) < 20:
         return []
@@ -125,6 +146,7 @@ def _termination(line: str, version: SectionVersion) -> list[Candidate]:
     days = DAYS_RE.search(line)
     if days and parenthetical_agrees(days.group("label"), int(days.group("num"))):
         attributes["termination_notice_days"] = int(days.group("num"))
+        attributes.update(period_anchor(line, days))
     if not attributes:
         return []
     days_text = attributes.get("termination_notice_days")
@@ -148,6 +170,7 @@ def _forecast(line: str, version: SectionVersion, warnings: list[str]) -> list[C
     if days and parenthetical_agrees(days.group("label"), int(days.group("num"))):
         if "end-of-life" in lowered or "end of life" in lowered or re.search(r"\beol\b", lowered):
             attributes["eol_notice_days"] = int(days.group("num"))
+            attributes.update(period_anchor(line, days))
         if "last time buy" in lowered or "last-time-buy" in lowered:
             attributes["last_time_buy"] = True
     if "forecast" in lowered:

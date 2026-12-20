@@ -154,6 +154,7 @@ class Ledger:
     preamble: SectionVersion | None = None
     warnings: list[str] = field(default_factory=list)
     substitutions: list[AppliedSubstitution] = field(default_factory=list)
+    amendment_dates: dict[str, date] = field(default_factory=dict)
 
 
 def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> Ledger:
@@ -180,8 +181,8 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
             )
         )
 
-    ordered = _in_stated_date_order(amendments)
-    for amendment in ordered:
+    for stated, amendment in _in_stated_date_order(amendments):
+        ledger.amendment_dates[amendment.document_id] = stated
         operations = _operations(amendment.text)
         substitutions = _substitutions(amendment.text)
         schedule_changes = _schedule_changes(amendment.text, operations, substitutions)
@@ -234,7 +235,7 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
     return ledger
 
 
-def _in_stated_date_order(amendments: list[PreparedDocument]) -> list[PreparedDocument]:
+def _in_stated_date_order(amendments: list[PreparedDocument]) -> list[tuple[date, PreparedDocument]]:
     """Place each amendment by the effective date written in that amendment.
 
     Selection order and a date typed in beside the file are not used. Two
@@ -274,7 +275,7 @@ def _in_stated_date_order(amendments: list[PreparedDocument]) -> list[PreparedDo
             f"{shown} state the same effective date {stated.isoformat()}, "
             "so their order is ambiguous and the reading stopped."
         )
-    return [amendment for _, amendment in sorted(dated, key=lambda item: item[0])]
+    return sorted(dated, key=lambda item: item[0])
 
 
 def _covered_spans(text: str) -> list[tuple[int, int]]:
@@ -498,7 +499,7 @@ def _substitute(ledger: Ledger, item: _Substitution, amendment: PreparedDocument
     sources: list[list[tuple[str, str, str, str]]] = []
     originals: list[tuple[str, str, str, str]] = []
     for index, line in enumerate(old_lines):
-        before = _line_sources(prior, index, line)
+        before = line_sources(prior, index, line)
         if item.old in line:
             changed = line.replace(item.old, item.new)
             new_lines.append(changed)
@@ -536,7 +537,7 @@ def _substitute(ledger: Ledger, item: _Substitution, amendment: PreparedDocument
     return None
 
 
-def _line_sources(version: SectionVersion, index: int, line: str) -> list[tuple[str, str, str, str]]:
+def line_sources(version: SectionVersion, index: int, line: str) -> list[tuple[str, str, str, str]]:
     if version.line_sources is not None:
         return list(version.line_sources[index])
     return [(version.document_id, version.document_name, version.number, line)]
