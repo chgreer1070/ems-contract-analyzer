@@ -348,13 +348,21 @@ def _flag_conflicts(facts: list[Fact], warnings: list[str]) -> None:
         "ncnr_days",
         "notice_business_days",
         "notice_days_before_anniversary",
+        "notice_days",
+        "termination_notice_days",
+        "eol_notice_days",
         "adjustment_cap_percent",
     )
     for key in keys:
         groups: dict[str | None, list[Fact]] = {}
         for fact in facts:
-            if fact.operative and key in fact.attributes:
-                groups.setdefault(fact.section, []).append(fact)
+            if not fact.operative or key not in fact.attributes:
+                continue
+            # A termination or end-of-life sentence also yields notice_days. That
+            # second reading is not a separate notice obligation.
+            if key == "notice_days" and _redundant_general_notice(fact, facts):
+                continue
+            groups.setdefault(fact.section, []).append(fact)
         for section, group in groups.items():
             values = {str(fact.attributes[key]) for fact in group}
             if len(values) < 2:
@@ -365,6 +373,53 @@ def _flag_conflicts(facts: list[Fact], warnings: list[str]) -> None:
             )
             for fact in group:
                 fact.attributes["conflicting"] = True
+    _mark_redundant_notice_readings(facts)
+
+
+def _specific_notice_days(fact: Fact) -> int | None:
+    for key in ("termination_notice_days", "eol_notice_days"):
+        value = fact.attributes.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _same_quote(left: Fact, right: Fact) -> bool:
+    left_quotes = {(citation.document_id, citation.quote) for citation in left.citations}
+    right_quotes = {(citation.document_id, citation.quote) for citation in right.citations}
+    return bool(left_quotes & right_quotes)
+
+
+def _redundant_general_notice(fact: Fact, facts: list[Fact]) -> bool:
+    days = fact.attributes.get("notice_days")
+    if not isinstance(days, int) or isinstance(days, bool):
+        return False
+    return any(
+        other.operative
+        and other.section == fact.section
+        and _specific_notice_days(other) == days
+        and _same_quote(fact, other)
+        for other in facts
+    )
+
+
+def _mark_redundant_notice_readings(facts: list[Fact]) -> None:
+    conflicting = [
+        fact
+        for fact in facts
+        if fact.operative and fact.attributes.get("conflicting") is True and _specific_notice_days(fact) is not None
+    ]
+    for fact in facts:
+        if not fact.operative or fact.attributes.get("conflicting") is True:
+            continue
+        days = fact.attributes.get("notice_days")
+        if not isinstance(days, int) or isinstance(days, bool):
+            continue
+        if any(
+            other.section == fact.section and _specific_notice_days(other) == days and _same_quote(fact, other)
+            for other in conflicting
+        ):
+            fact.attributes["conflicting"] = True
 
 
 def _analysis_id(documents: list[PreparedDocument], extractor_name: str) -> str:

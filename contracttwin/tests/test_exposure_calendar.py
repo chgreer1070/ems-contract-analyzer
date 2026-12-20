@@ -361,6 +361,79 @@ def test_general_notice_period_with_no_anchor_stays_undated() -> None:
     assert "does not state a dated event" in entry.description
 
 
+def test_convenience_notice_is_not_dated_from_a_nearby_term_end_phrase() -> None:
+    clause = (
+        "4.1 Convenience. Either party may terminate this Agreement on ninety (90) days' "
+        "written notice at any time before the expiration of the initial term."
+    )
+    result = _calendar_for(f"{_TERM_PREAMBLE}\n4. Termination\n\n{clause}\n")
+    entries = _entries_citing(result, "4.1 Convenience")
+    assert len(entries) == 1
+    assert entries[0].date is None
+    assert entries[0].domain == "termination"
+    assert "no calendar date can be determined" in entries[0].description
+    assert not any(fact.attributes.get("date_role") == "termination_notice" for fact in result.facts)
+    assert "2026-10-16" not in {entry.date for entry in result.calendar}
+
+
+def test_only_the_day_count_tied_to_term_end_is_dated_in_a_shared_quote() -> None:
+    clause = (
+        "4.1 Notices. Either party may terminate this Agreement for convenience by written notice "
+        "at least ninety (90) days before the termination date. Manufacturer shall give written notice "
+        "at least sixty (60) days before the expiration of the initial term of any change to its quality system."
+    )
+    result = _calendar_for(f"{_TERM_PREAMBLE}\n4. Termination\n\n{clause}\n")
+    entries = _entries_citing(result, "4.1 Notices")
+    dated = [entry for entry in entries if entry.date]
+    undated = [entry for entry in entries if entry.date is None]
+    assert [entry.date for entry in dated] == ["2026-11-15"]
+    assert dated[0].domain == "notice"
+    assert any(entry.domain == "termination" and "90 days" in entry.description for entry in undated)
+    assert "2026-10-16" not in {entry.date for entry in result.calendar}
+
+
+def test_disagreeing_termination_periods_in_one_section_stay_unresolved() -> None:
+    text = f"""{_TERM_PREAMBLE}
+4. Termination
+
+4.1 Non-Renewal. Either party may terminate this Agreement by written notice at least ninety (90) days before the expiration of the initial term.
+
+4.1 Non-Renewal. Either party may terminate this Agreement by written notice at least sixty (60) days before the expiration of the initial term.
+"""
+    result = _calendar_for(text)
+    periods = [
+        fact
+        for fact in result.facts
+        if fact.operative and fact.attributes.get("termination_notice_days") in {90, 60}
+    ]
+    assert {fact.attributes["termination_notice_days"] for fact in periods} == {90, 60}
+    assert all(fact.attributes.get("conflicting") is True for fact in periods)
+    assert any("Section 4.1 states more than one termination notice days" in warning for warning in result.warnings)
+    assert not any(entry.date in {"2026-10-16", "2026-11-15"} for entry in result.calendar)
+    assert not any(
+        fact.attributes.get("date_role") in {"termination_notice", "general_notice"}
+        for fact in result.facts
+    )
+
+
+def test_same_line_keeps_both_termination_and_end_of_life_notices() -> None:
+    clause = (
+        "5.2 Combined. Either party may terminate this Agreement for convenience by written notice "
+        "at least ninety (90) days before the termination date, and Manufacturer shall give written "
+        "notice of end-of-life at least ninety (90) days before any last-time-buy date."
+    )
+    result = _calendar_for(f"{_TERM_PREAMBLE}\n5. Supply\n\n{clause}\n")
+    entries = _entries_citing(result, "5.2 Combined")
+    domains = {entry.domain for entry in entries}
+    assert domains == {"termination", "forecast"}
+    assert len(entries) == 2
+    assert all(entry.date is None for entry in entries)
+    assert any(entry.description.startswith("Termination notice period is 90 days.") for entry in entries)
+    assert any(entry.description.startswith("End-of-life notice period is 90 days.") for entry in entries)
+    assert any(fact.attributes.get("eol_notice_days") == 90 for fact in result.facts)
+    assert any(fact.attributes.get("termination_notice_days") == 90 for fact in result.facts)
+
+
 def test_superseded_notice_periods_are_left_off_the_calendar() -> None:
     base = f"""{_TERM_PREAMBLE}
 4. Termination

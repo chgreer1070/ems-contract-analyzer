@@ -237,7 +237,8 @@ def _business_day_notice(
 
 # Day-count notice periods that are not tied to an anniversary or a business-day anchor.
 # The more specific reading of a sentence wins: a termination or end-of-life sentence
-# also yields a general ``notice_days`` fact, and only one calendar entry is kept for it.
+# also yields a general ``notice_days`` fact, and that redundant general reading is dropped.
+# A termination notice and an end-of-life notice on the same line stay separate entries.
 _PERIOD_KEYS: tuple[tuple[str, str], ...] = (
     ("termination_notice_days", "termination"),
     ("eol_notice_days", "end_of_life"),
@@ -262,12 +263,12 @@ _UNDATED_REASONS = {
     "general": "The text does not state a dated event to count it from, so no calendar date can be determined.",
 }
 
-# A notice period is dated only when the sentence itself counts it back from the end of the term,
-# for example "at least ninety (90) days before the expiration of the initial term".
-_BEFORE_TERM_END = re.compile(
-    r"\b(?:before|prior\s+to)\s+(?:the\s+)?(?:scheduled\s+)?(?:expiration|expiry|end)\s+of\s+"
-    r"(?:the\s+|this\s+)?(?:initial\s+|then[-\s]current\s+|current\s+)?(?:term|agreement)\b",
-    re.IGNORECASE,
+# A notice period is dated only when that same day count is written as counted back
+# from the end of the term, for example "at least ninety (90) days before the
+# expiration of the initial term". A term-end phrase elsewhere in the quote is not enough.
+_TERM_END_PHRASE = (
+    r"(?:before|prior\s+to)\s+(?:the\s+)?(?:scheduled\s+)?(?:expiration|expiry|end)\s+of\s+"
+    r"(?:the\s+|this\s+)?(?:initial\s+|then[-\s]current\s+|current\s+)?(?:term|agreement)\b"
 )
 _RENEWS = re.compile(r"\brenew|then[-\s]current", re.IGNORECASE)
 
@@ -279,7 +280,10 @@ def _period_notices(facts: list[Fact], handled: list[Fact | None]) -> list[tuple
         if fact is not None
         for citation in fact.citations
     }
-    seen_periods: set[tuple[str, str, int]] = set()
+    # Kind stays in the key so a termination notice and an end-of-life notice on the
+    # same line are both kept, even when they state the same number of days.
+    seen_periods: set[tuple[str, str, int, str]] = set()
+    specific_readings: set[tuple[str, str, int]] = set()
     found: list[tuple[Fact, int, str]] = []
     for key, kind in _PERIOD_KEYS:
         for fact in facts:
@@ -289,10 +293,17 @@ def _period_notices(facts: list[Fact], handled: list[Fact | None]) -> list[tuple
             if not isinstance(value, int) or isinstance(value, bool) or not fact.citations:
                 continue
             sources = {(citation.document_id, citation.quote) for citation in fact.citations}
-            periods = {(document_id, quote, value) for document_id, quote in sources}
+            periods = {(document_id, quote, value, kind) for document_id, quote in sources}
+            readings = {(document_id, quote, value) for document_id, quote in sources}
             if sources & seen or periods & seen_periods:
                 continue
+            # A termination or end-of-life sentence also yields notice_days. Keep the
+            # specific obligation and drop only that redundant general reading.
+            if kind == "general" and readings & specific_readings:
+                continue
             seen_periods |= periods
+            if kind != "general":
+                specific_readings |= readings
             found.append((fact, value, kind))
     return found
 
@@ -308,7 +319,7 @@ def _period_notice(
 ) -> list[CalendarEntry]:
     label = _PERIOD_LABELS[kind]
     quote = " ".join(citation.quote for citation in notice.citations)
-    tied_to_term_end = _BEFORE_TERM_END.search(quote) is not None
+    tied_to_term_end = _counted_back_from_term_end(quote, days)
     if not tied_to_term_end:
         return [
             _undated(
@@ -369,6 +380,16 @@ def _period_notice(
             depends_on=[notice.id, term_end.id],
         )
     ]
+
+
+def _counted_back_from_term_end(quote: str, days: int) -> bool:
+    """True only when this day count is the one counted back from the term end."""
+
+    pattern = re.compile(
+        rf"(?:\(\s*{days}\s*\)|(?<!\d){days}(?!\d))\s*days\s+{_TERM_END_PHRASE}",
+        re.IGNORECASE,
+    )
+    return pattern.search(quote) is not None
 
 
 def _anniversary(effective: date, year: int) -> tuple[date, bool]:
