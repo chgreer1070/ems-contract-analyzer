@@ -84,6 +84,29 @@ def test_unrelated_conditions_do_not_remove_current_price(suffix):
     assert rate.citations[0].quote == "1.1 Unit Prices. " + NAMED + suffix
 
 
+@pytest.mark.parametrize("rule", [
+    "Future price adjustments require thirty (30) days of prior written notice.",
+    "Any change to the unit price requires thirty (30) days of prior notice.",
+    "The unit price may be increased only after thirty (30) days of written notice.",
+])
+@pytest.mark.parametrize("separator", [" ", "\n"])
+def test_current_price_and_separate_future_change_rule_survive(rule, separator):
+    rate_text = "1.1 Product NW-300 is priced at USD 5.00 per unit."
+    clause = rate_text + separator + rule
+    result = analyze(AnalysisRequest("Synthetic", "1. Pricing\n\n" + clause, []))
+    (rate,) = _rates(result)
+    assert rate.operative and rate.attributes["unit_price"] == "5.00"
+    assert rate.citations[0].quote == clause.splitlines()[0]
+    assert any(f.operative and f.attributes.get("notice_days") == 30 and rule in f.citations[0].quote for f in result.facts)
+    assert not any("conditional" in warning for warning in result.warnings)
+
+
+def test_change_rule_does_not_clear_an_actual_condition_on_the_current_price():
+    change = "Future price adjustments require thirty (30) days of prior written notice."
+    for condition in ("This price requires written approval.", "This rate applies only for orders of 1,000 units."):
+        assert not _rates(_read(NAMED + ". " + change + " " + condition))
+
+
 def test_linked_condition_keeps_independent_price_and_other_terms():
     second = "Product X-2 is priced at USD 4.50 per unit."
     result = _read(

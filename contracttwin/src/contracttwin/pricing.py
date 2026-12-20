@@ -96,6 +96,13 @@ _GROUP_PRICE = re.compile(
     re.IGNORECASE,
 )
 _FORWARD_PREFIX = re.compile(r"^\s*(?:for\s+orders?|if|provided|subject\s+to|effective)\b", re.I)
+_CHANGE_RULE = re.compile(
+    r"^\s*(?:(?:any|all|a|the|each)\s+)?(?:future\s+|subsequent\s+)?"
+    r"(?:(?:unit\s+)?(?:price|rate)\s+(?:adjustments?|changes?|increases?|revisions?)"
+    r"|(?:adjustments?|changes?|increases?|revisions?)\s+(?:to|in)\s+(?:(?:the|these)\s+)?(?:unit\s+)?(?:prices?|rates?)"
+    r"|(?:unit\s+)?(?:prices?|rates?)\s+(?:may|can|shall|will)\s+(?:only\s+)?be\s+(?:adjusted|changed|increased|revised))\b",
+    re.I,
+)
 _TABLE_LINE = re.compile(r"\||\t|\S\s{3,}\S")
 
 
@@ -131,6 +138,12 @@ def _conditional(context: str, *, group_only: bool = False) -> bool:
     for phrase in re.split(boundaries, context, flags=re.IGNORECASE):
         phrase = re.split(r",\s*(?:formerly|previously)\s+(?=USD|US\$|\$)", phrase, maxsplit=1, flags=re.IGNORECASE)[0]
         if group_only and not _GROUP_PRICE.search(phrase):
+            continue
+        # A separate process for changing a rate does not qualify the rate
+        # already stated. Keep checking any phrase with a price of its own
+        # or a second condition that refers back to the current price.
+        change = _CHANGE_RULE.match(phrase)
+        if change and not _AMOUNT.search(phrase) and not _PRICE_LINK.search(phrase, change.end()):
             continue
         if re.match(r"\s*(?:the\s+)?(?:former|previous|superseded)\s+(?:volume\s+)?(?:price|rate)\b", phrase, re.IGNORECASE):
             continue
