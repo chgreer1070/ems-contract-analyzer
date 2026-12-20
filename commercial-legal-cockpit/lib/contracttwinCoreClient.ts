@@ -90,7 +90,7 @@ export type ContractTwinAnalysis = {
     depends_on?: string[];
     citations: ContractTwinCitation[];
   }>;
-  calendar: ContractTwinCalendarEntry[];
+calendar: ContractTwinCalendarEntry[];
   exposure: {
     domains: Array<{
       domain: "pricing" | "ncnr" | "excess_and_obsolete";

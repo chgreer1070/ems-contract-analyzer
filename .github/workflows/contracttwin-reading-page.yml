@@ -59,6 +59,10 @@ jobs:
         working-directory: commercial-legal-cockpit
         run: npx playwright install --with-deps chromium
 
+      - name: Check the matter reading panel shows the notice calendar
+        working-directory: commercial-legal-cockpit
+        run: npm run test:matter-reading-component
+
       - name: Build the cockpit
         working-directory: commercial-legal-cockpit
         env:
