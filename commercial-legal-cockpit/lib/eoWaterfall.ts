@@ -44,6 +44,7 @@ export type EoWaterfall = {
 
 export type EoEconomicsRunRecord = {
   id: string;
+  agreement_version_id?: string | null;
   inputs: unknown;
   outputs: unknown;
   formula_version?: string | null;
@@ -56,6 +57,7 @@ export type EoEconomicsRunRecord = {
 };
 
 export type EoTermRecord = {
+  document_id?: string | null;
   clause_family?: string | null;
   section_label?: string | null;
   filename?: string | null;
@@ -64,6 +66,7 @@ export type EoTermRecord = {
 };
 
 export type EoFindingRecord = {
+  document_id?: string | null;
   clause_family?: string | null;
   source_locator?: string | null;
   issue?: string | null;
@@ -105,22 +108,47 @@ export function selectEconomicsRun(runs: EoEconomicsRunRecord[]): EoEconomicsRun
   return eligible.sort(newest)[0] || null;
 }
 
-export function findClauseRef(families: string[], terms: EoTermRecord[], findings: EoFindingRecord[]): EoClauseRef | null {
+type EoVersionRecord = {
+  id: string;
+  documents?: Array<{
+    documentId: string;
+    sourceStatus?: string | null;
+    deletionStatus?: string | null;
+  }> | null;
+};
+
+function eligibleEvidence<T extends { document_id?: string | null; review_status?: string | null }>(
+  rows: T[], documentIds: Set<string>
+): T[] {
+  return rows.filter(row => Boolean(row.document_id && documentIds.has(row.document_id))
+    && !EXCLUDED_STATUSES.has(String(row.review_status || "UNREVIEWED")));
+}
+
+// A version package can include several executed instruments. A document relationship
+// alone does not prove which clause controls this issue. Abstain on competing locators.
+function uniqueLocator<T extends { document_id?: string | null; review_status?: string | null }>(
+  rows: T[], loc: (row: T) => string
+): T | null {
+  if (new Set(rows.map(row => row.document_id)).size !== 1) return null;
+  const rank = (row: T) => STATUS_RANK[String(row.review_status)] || 0;
+  const maxRank = Math.max(...rows.map(rank));
+  const best = rows.filter(row => rank(row) === maxRank);
+  return new Set(best.map(loc)).size === 1 ? best[0] : null;
+}
+
+function findClauseRef(families: string[], terms: EoTermRecord[], findings: EoFindingRecord[]): EoClauseRef | null {
+  const termLocator = (t: EoTermRecord) => [t.section_label?.trim(), t.filename, t.page_number ? `p. ${t.page_number}` : null].filter(Boolean).join(" · ");
+  const findingLocator = (f: EoFindingRecord) => f.source_locator?.trim() || "";
   for (const family of families) {
-    const termMatches = terms
-      .filter(t => t.clause_family === family && !EXCLUDED_STATUSES.has(String(t.review_status || "")))
-      .sort((a, b) => (STATUS_RANK[String(b.review_status)] || 0) - (STATUS_RANK[String(a.review_status)] || 0));
-    const term = termMatches[0];
-    if (term) {
-      const parts = [term.section_label || "Unlabeled section", term.filename, term.page_number ? `p. ${term.page_number}` : null].filter(Boolean);
-      return { source: "term", clauseFamily: family, label: parts.join(" · "), reviewStatus: String(term.review_status || "UNREVIEWED") };
+    const termMatches = terms.filter(t => t.clause_family === family && (t.section_label?.trim() || t.page_number));
+    if (termMatches.length) {
+      const term = uniqueLocator(termMatches, termLocator);
+      return term && { source: "term", clauseFamily: family, label: termLocator(term), reviewStatus: String(term.review_status || "UNREVIEWED") };
     }
-    const findingMatches = findings
-      .filter(f => f.clause_family === family && !EXCLUDED_STATUSES.has(String(f.review_status || "")))
-      .sort((a, b) => (STATUS_RANK[String(b.review_status)] || 0) - (STATUS_RANK[String(a.review_status)] || 0));
-    const finding = findingMatches[0];
-    if (finding) {
-      return { source: "finding", clauseFamily: family, label: finding.source_locator || finding.issue || "Unlocated finding", reviewStatus: String(finding.review_status || "UNREVIEWED") };
+    const findingMatches = findings.filter(f => f.clause_family === family && findingLocator(f));
+    if (findingMatches.length) {
+      const finding = uniqueLocator(findingMatches, findingLocator);
+      return finding && { source: "finding", clauseFamily: family, label: findingLocator(finding), reviewStatus: String(finding.review_status || "UNREVIEWED") };
     }
   }
   return null;
@@ -130,11 +158,9 @@ export function findClauseRef(families: string[], terms: EoTermRecord[], finding
 export class EoRunNotFoundError extends Error {}
 
 export function deriveEoWaterfall(
-  sources: { economicsRuns: EoEconomicsRunRecord[]; terms?: EoTermRecord[]; findings?: EoFindingRecord[] },
+  sources: { economicsRuns: EoEconomicsRunRecord[]; terms?: EoTermRecord[]; findings?: EoFindingRecord[]; agreementVersions?: EoVersionRecord[] },
   options: { runId?: string | null } = {}
 ): EoWaterfall {
-  const terms = sources.terms || [];
-  const findings = sources.findings || [];
   const runs = sources.economicsRuns || [];
   const defaultRun = selectEconomicsRun(runs);
   let run = defaultRun;
@@ -143,6 +169,14 @@ export function deriveEoWaterfall(
     if (!requested) throw new EoRunNotFoundError("Economics run not found for this matter.");
     run = requested;
   }
+  const scopedVersion = run?.agreement_version_id
+    ? sources.agreementVersions?.find(version => version.id === run.agreement_version_id)
+    : undefined;
+  const documentIds = new Set((scopedVersion?.documents || [])
+    .filter(doc => doc.sourceStatus === "EXECUTED" && doc.deletionStatus === "ACTIVE")
+    .map(doc => doc.documentId));
+  const terms = eligibleEvidence(sources.terms || [], documentIds);
+  const findings = eligibleEvidence(sources.findings || [], documentIds);
   const warnings: string[] = [];
 
   let total: number | null = null;
@@ -190,10 +224,14 @@ export function deriveEoWaterfall(
     { id: "customer-liable", label: "Customer liable", kind: "reduction", amount: customerLiable, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES["customer-liable"], terms, findings),
       explanation: customerLiable === null ? "Requires a persisted termination recovery coverage input." : "Portion of total E&O recoverable from the customer at the termination recovery coverage recorded in the economics run." },
     { id: "disputed", label: "Disputed", kind: "reduction", amount: disputed, clauseRef: disputed === null ? null : findClauseRef(EO_CLAUSE_FAMILIES.disputed, terms, findings),
-      explanation: disputed === null ? "No disputed E&O amount is recorded on the selected economics run. Counsel may record one from a source document. It is never estimated." : "Disputed E&O amount recorded by counsel on the economics run. It is subject to the same reviewer validation as the run's other inputs. Recovery depends on resolution of the dispute." },
+      explanation: disputed === null ? "No disputed E&O amount is recorded on the selected economics run. Counsel may record one from a source document. It is never estimated." : "Disputed E&O amount recorded by counsel on the economics run. It is subject to the same reviewer validation as the run's other inputs. The clause is contract context, not evidence of the recorded amount. Recovery depends on resolution of the dispute." },
     { id: "flex-risk", label: "Flex risk", kind: "residual", amount: flexRisk, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES["flex-risk"], terms, findings),
       explanation: flexRisk === null ? "Cannot be computed until total E&O and the customer-liable portion are determinable." : "Unrecovered E&O exposure from the economics run. It includes any amount that may later be disputed." }
   ];
+
+  if (run && steps.some(step => step.amount !== null && step.clauseRef === null)) {
+    warnings.push("Contract clause evidence is unresolved for one or more amounts: no unambiguous source on an active executed document in the selected agreement version.");
+  }
 
   const basis: EoBasis | null = run ? {
     economicsRunId: run.id,
