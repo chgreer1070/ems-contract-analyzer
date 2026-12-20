@@ -1,6 +1,6 @@
 import { accessErrorResponse, getPrincipal, requireMatterAccess } from "@/lib/access";
 import { databaseConfigured, withTransaction } from "@/lib/db";
-import { calculateEconomics, ECONOMICS_FORMULA_VERSION, type EconomicsInput } from "@/lib/economics";
+import { calculateEconomics, ECONOMICS_FORMULA_VERSION, validateDisputedEoAmount, type EconomicsInput, type EconomicsRunInputs } from "@/lib/economics";
 import { enforceRateLimit, rateLimitResponse } from "@/lib/rateLimit";
 import { internalErrorResponse } from "@/lib/safeErrors";
 
@@ -63,6 +63,10 @@ export async function POST(request:Request){
     if(Object.values(result).some(value=>!Number.isFinite(value))){
       return Response.json({ok:false,error:"The economics result exceeds the supported modeling range."},{status:422});
     }
+    // Optional disputed E&O contract fact. Validated here, stored with the other inputs, never defaulted.
+    const disputed=validateDisputedEoAmount((body as {disputedEoAmount?:unknown}).disputedEoAmount,result.terminationExposure,MAX_AMOUNT);
+    if(!disputed.ok)return Response.json({ok:false,error:disputed.error},{status:400});
+    const storedInput:EconomicsRunInputs=disputed.value===null?input:{...input,disputedEoAmount:disputed.value};
 
     let runId:string|null=null;
     let reviewStatus:string|null=null;
@@ -81,7 +85,7 @@ export async function POST(request:Request){
             matter_id,agreement_version_id,inputs,outputs,formula_version,created_by
           ) values($1,$2,$3::jsonb,$4::jsonb,$5,$6)
           returning id,review_status`,
-          [body.matterId,body.agreementVersionId,JSON.stringify(input),JSON.stringify(result),ECONOMICS_FORMULA_VERSION,principal.userId]
+          [body.matterId,body.agreementVersionId,JSON.stringify(storedInput),JSON.stringify(result),ECONOMICS_FORMULA_VERSION,principal.userId]
         )).rows[0];
         await client.query(`
           insert into audit_events(
@@ -90,7 +94,8 @@ export async function POST(request:Request){
           [principal.userId,principal.name,body.matterId,inserted.id,JSON.stringify({
             agreementVersionId:body.agreementVersionId,
             formulaVersion:ECONOMICS_FORMULA_VERSION,
-            reviewStatus:inserted.review_status
+            reviewStatus:inserted.review_status,
+            disputedEoAmountRecorded:disputed.value!==null
           })]
         );
         return inserted;
@@ -100,7 +105,7 @@ export async function POST(request:Request){
     }
 
     return Response.json({
-      ok:true,result,runId,persisted:runId!==null,
+      ok:true,result,disputedEoAmount:disputed.value,runId,persisted:runId!==null,
       agreementVersionId:runId?body.agreementVersionId:null,
       reviewStatus,formulaVersion:ECONOMICS_FORMULA_VERSION
     });

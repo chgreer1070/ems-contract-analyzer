@@ -17,7 +17,9 @@ from contracttwin.docx_reader import DocxReadError, read_docx
 from contracttwin.models import Annotation, Revision
 from contracttwin.textutil import MAX_DOCUMENT_CHARS, normalize_newlines
 
-MAX_UPLOAD_BYTES = 2_000_000
+# Match the cockpit document upload ceiling (75 MiB) so a stored Word file can
+# still be extracted for matter reading.
+MAX_UPLOAD_BYTES = 75 * 1024 * 1024
 MAX_DOCUMENTS = 12
 ALLOWED_SUFFIXES = {".txt", ".text", ".md", ".pdf", ".docx"}
 

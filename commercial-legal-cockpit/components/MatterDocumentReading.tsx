@@ -34,13 +34,34 @@ type ReadingImpact = {
   determination: "supported" | "cannot_be_determined";
 };
 
+type ReadingDeadline = {
+  id: string;
+  kind: "fact" | "inference" | "assumption";
+  domain: string;
+  description: string;
+  date: string | null;
+  operative: boolean;
+  basis: string;
+  depends_on: string[];
+  citations: ReadingFact["citations"];
+};
+
 type ReadingResponse = {
   disclaimer: string;
   notes: string[];
   warnings: string[];
   operativeStatusUncertain: boolean;
   facts: ReadingFact[];
+  deadlines?: ReadingDeadline[];
   impacts: ReadingImpact[];
+};
+
+type DeadlinesResponse = {
+  disclaimer: string;
+  notes: string[];
+  warnings: string[];
+  operativeStatusUncertain: boolean;
+  deadlines: ReadingDeadline[];
 };
 
 const box = {
@@ -56,7 +77,9 @@ function canRead(document: StoredDocument) {
     document.security_scan_status === "CLEAN" &&
     document.integrity_status === "SERVER_VERIFIED" &&
     document.extraction_status === "EXTRACTED" &&
-    (document.extraction_method === "PLAIN_TEXT" || document.extraction_method === "PDF_TEXT")
+    (document.extraction_method === "PLAIN_TEXT" ||
+      document.extraction_method === "PDF_TEXT" ||
+      document.extraction_method === "DOCX_OOXML_EVIDENCE")
   );
 }
 
@@ -73,6 +96,70 @@ function impactLine(impact: ReadingImpact): string {
   }
 }
 
+function deadlineKindLabel(kind: ReadingDeadline["kind"]): string {
+  switch (kind) {
+    case "fact":
+      return "Contractual fact";
+    case "inference":
+      return "Calculated inference";
+    case "assumption":
+      return "Assumption";
+    default: {
+      const unexpected: never = kind;
+      return unexpected;
+    }
+  }
+}
+
+function NoticeDeadlinesSection({ deadlines }: { deadlines: ReadingDeadline[] }) {
+  const assumptionsById = new Map(
+    deadlines.filter((item) => item.kind === "assumption").map((item) => [item.id, item]),
+  );
+  return (
+    <div data-testid="matter-reading-deadlines-section" style={{ marginTop: 14 }}>
+      <h3 style={{ margin: "0 0 6px", fontSize: 16 }}>Notice deadlines</h3>
+      <p data-testid="matter-reading-deadlines-note" style={{ margin: "0 0 10px", fontSize: 13, color: "#3d4a55" }}>
+        This list is not a reminder, sends no notice, and is not a decision.
+      </p>
+      {deadlines.length === 0 ? (
+        <p data-testid="matter-reading-deadlines-empty">No counted notice deadlines were found in these documents.</p>
+      ) : (
+        <ul>
+          {deadlines.map((deadline) => {
+            const dependentAssumptions = deadline.depends_on
+              .map((id) => assumptionsById.get(id))
+              .filter((item): item is ReadingDeadline => item !== undefined);
+            return (
+              <li key={deadline.id} data-testid="matter-reading-deadline">
+                <strong data-testid="matter-reading-deadline-kind">{deadlineKindLabel(deadline.kind)}</strong>
+                {" · "}
+                <span data-testid="matter-reading-deadline-date">{deadline.date ?? "Date cannot be determined"}</span>
+                {` — ${deadline.description}`}
+                <div data-testid="matter-reading-deadline-basis"><small>{deadline.basis}</small></div>
+                {dependentAssumptions.map((assumption) => (
+                  <div key={assumption.id} data-testid="matter-reading-deadline-depends-on">
+                    <small>Depends on Assumption ({assumption.id}): {assumption.description}</small>
+                  </div>
+                ))}
+                {deadline.citations.map((citation, index) => (
+                  <blockquote key={index} data-testid="matter-reading-deadline-quote">
+                    {citation.quote}
+                    <footer>
+                      {citation.originalFilename}
+                      {citation.section ? ` · Section ${citation.section}` : ""}
+                      {citation.sourceDocumentId ? ` · Source ${citation.sourceDocumentId}` : ""}
+                    </footer>
+                  </blockquote>
+                ))}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export default function MatterDocumentReading({ matterId }: { matterId: string }) {
   // A matter change must discard selections, confirmations and in-flight response state.
   return <MatterDocumentReadingForMatter key={matterId} matterId={matterId} />;
@@ -83,8 +170,10 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [baseId, setBaseId] = useState("");
   const [amendmentIds, setAmendmentIds] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [busyTarget, setBusyTarget] = useState<"reading" | "deadlines" | null>(null);
   const [reading, setReading] = useState<ReadingResponse | null>(null);
+  const [deadlinesReading, setDeadlinesReading] = useState<DeadlinesResponse | null>(null);
+  const busy = busyTarget !== null;
 
   useEffect(() => {
     let cancelled = false;
@@ -108,9 +197,10 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const wordFiles = (documents ?? []).filter((document) => document.extraction_method === "DOCX_OOXML_EVIDENCE");
 
   async function readDocuments() {
-    setBusy(true);
+    setBusyTarget("reading");
     setError(null);
     setReading(null);
+    setDeadlinesReading(null);
     try {
       const response = await fetch(`/api/matters/${matterId}/reading`, {
         method: "POST",
@@ -123,7 +213,28 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "The matter reading could not be completed.");
     } finally {
-      setBusy(false);
+      setBusyTarget(null);
+    }
+  }
+
+  async function readDeadlines() {
+    setBusyTarget("deadlines");
+    setError(null);
+    setReading(null);
+    setDeadlinesReading(null);
+    try {
+      const response = await fetch(`/api/matters/${matterId}/reading/deadlines`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: amendmentIds }),
+      });
+      const body = (await response.json()) as DeadlinesResponse & { error?: string };
+      if (!response.ok) throw new Error(body.error || "The matter reading could not be completed.");
+      setDeadlinesReading(body);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "The matter reading could not be completed.");
+    } finally {
+      setBusyTarget(null);
     }
   }
 
@@ -135,14 +246,14 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
         </div>
         <h2 style={{ margin: "6px 0 8px", fontSize: 18 }}>Read this matter&apos;s documents</h2>
         <p style={{ margin: "0 0 12px", color: "#3d4a55", fontSize: 14, lineHeight: 1.45 }}>
-          This reads the extracted text of files stored on this matter. It is not an approval, it does not send a notice,
-          and it does not change contract text. The cockpit does not save this as a decision. Negotiated Word files stay
-          evidence and are not read as the agreement.
+          This reads the extracted text of files stored on this matter. Word agreements use accepted wording only.
+          Comments and tracked changes stay off the agreement path. It is not an approval, it does not send a notice,
+          and it does not change contract text. The cockpit does not save this as a decision.
         </p>
         {documents === null && !error ? <p>Loading this matter&apos;s documents.</p> : null}
         {error ? <p data-testid="matter-reading-error">{error}</p> : null}
         {documents && bases.length === 0 ? (
-          <p>This matter has no plain-text or PDF agreement ready to read.</p>
+          <p>This matter has no plain-text, PDF, or Word agreement ready to read.</p>
         ) : null}
         {bases.length > 0 ? (
           <div style={{ display: "grid", gap: 10 }}>
@@ -152,7 +263,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 data-testid="reading-base"
                 disabled={busy}
                 value={baseId}
-                onChange={(event) => { setBaseId(event.target.value); setReading(null); }}
+                onChange={(event) => { setBaseId(event.target.value); setReading(null); setDeadlinesReading(null); }}
                 style={{ display: "block", marginTop: 4, padding: 8, maxWidth: 480 }}
               >
                 <option value="">Choose a document</option>
@@ -174,6 +285,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                       checked={amendmentIds.includes(document.id)}
                       onChange={(event) => {
                         setReading(null);
+                        setDeadlinesReading(null);
                         setAmendmentIds((current) =>
                           event.target.checked ? [...current, document.id] : current.filter((id) => id !== document.id),
                         );
@@ -193,20 +305,32 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 text. A change the reading cannot pin to one place is listed as a warning, and the earlier text stays.
               </p>
             ) : null}
-            <button
-              type="button"
-              data-testid="read-documents"
-              disabled={!baseId || busy}
-              onClick={() => void readDocuments()}
-              style={{ justifySelf: "start", padding: "9px 13px", border: 0, borderRadius: 8, background: "#17212b", color: "white", fontWeight: 800 }}
-            >
-              {busy ? "Reading…" : "Read these documents"}
-            </button>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                data-testid="read-documents"
+                disabled={!baseId || busy}
+                onClick={() => void readDocuments()}
+                style={{ padding: "9px 13px", border: 0, borderRadius: 8, background: "#17212b", color: "white", fontWeight: 800 }}
+              >
+                {busyTarget === "reading" ? "Reading…" : "Read these documents"}
+              </button>
+              <button
+                type="button"
+                data-testid="read-deadlines"
+                disabled={!baseId || busy}
+                onClick={() => void readDeadlines()}
+                style={{ padding: "9px 13px", border: "1px solid #17212b", borderRadius: 8, background: "white", color: "#17212b", fontWeight: 800 }}
+              >
+                {busyTarget === "deadlines" ? "Reading deadlines…" : "Read notice deadlines"}
+              </button>
+            </div>
           </div>
         ) : null}
         {wordFiles.length > 0 ? (
           <p data-testid="word-evidence-note" style={{ fontSize: 13, color: "#3d4a55" }}>
-            Kept as evidence, not read as the agreement: {wordFiles.map((document) => document.filename).join(", ")}.
+            Word sources use accepted wording only; comments and redlines stay off the agreement path:{" "}
+            {wordFiles.map((document) => document.filename).join(", ")}.
           </p>
         ) : null}
         {reading ? (
@@ -230,6 +354,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 </li>
               ))}
             </ul>
+            <NoticeDeadlinesSection deadlines={reading.deadlines ?? []} />
             <ul>
               {reading.impacts.map((impact) => (
                 <li key={`${impact.domain}-${impact.area}`} data-testid="matter-reading-impact">
@@ -244,6 +369,18 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 </li>
               ))}
             </ul>
+          </div>
+        ) : null}
+        {deadlinesReading ? (
+          <div data-testid="matter-reading-deadlines" style={{ marginTop: 14 }}>
+            <p data-testid="matter-reading-disclaimer">{deadlinesReading.disclaimer}</p>
+            {deadlinesReading.notes.map((note) => (
+              <p key={note} data-testid="matter-reading-note">{note}</p>
+            ))}
+            {deadlinesReading.warnings.map((warning, index) => (
+              <p role="alert" key={index} data-testid="matter-reading-warning">{warning}</p>
+            ))}
+            <NoticeDeadlinesSection deadlines={deadlinesReading.deadlines} />
           </div>
         ) : null}
       </div>

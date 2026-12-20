@@ -19,6 +19,133 @@ from .conftest import API_HEADERS
 client = TestClient(app, headers=API_HEADERS)
 
 
+def test_header_footer_and_endnote_text_stay_off_operative_path_with_warning() -> None:
+    """Headers, footers, and endnotes are not governing body text; warn when present."""
+
+    document = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>1.1 Body payment within thirty (30) days.</w:t></w:r></w:p>
+  </w:body>
+</w:document>
+"""
+    header = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p><w:r><w:t>HEADER_ONLY_TERMS ninety (90) days</w:t></w:r></w:p>
+</w:hdr>
+"""
+    footer = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p><w:r><w:t>FOOTER_ONLY_TERMS</w:t></w:r></w:p>
+</w:ftr>
+"""
+    endnotes = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:endnote w:id="1"><w:p><w:r><w:t>ENDNOTE_ONLY_TERMS</w:t></w:r></w:p></w:endnote>
+</w:endnotes>
+"""
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as package:
+        package.writestr("word/document.xml", document)
+        package.writestr("word/header1.xml", header)
+        package.writestr("word/footer1.xml", footer)
+        package.writestr("word/endnotes.xml", endnotes)
+    text, _revisions, _annotations, warnings = read_docx(buffer.getvalue(), "chrome.docx")
+    assert "thirty (30) days" in text
+    assert "HEADER_ONLY_TERMS" not in text
+    assert "FOOTER_ONLY_TERMS" not in text
+    assert "ENDNOTE_ONLY_TERMS" not in text
+    assert any("Header text is present" in item for item in warnings)
+    assert any("Footer text is present" in item for item in warnings)
+    assert any("Endnote text is present" in item for item in warnings)
+
+
+def test_page_number_fields_alone_do_not_warn_as_header_footer_text() -> None:
+    """Cached PAGE/NUMPAGES digits are not substantive header/footer wording."""
+
+    document = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>1.1 Body payment within thirty (30) days.</w:t></w:r></w:p>
+  </w:body>
+</w:document>
+"""
+    page_field = """
+  <w:p>
+    <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+    <w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
+    <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+    <w:r><w:t>12</w:t></w:r>
+    <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  </w:p>
+"""
+    header = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+{page_field}
+</w:hdr>
+"""
+    footer = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+{page_field}
+  <w:p>
+    <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+    <w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r>
+    <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+    <w:r><w:t>99</w:t></w:r>
+    <w:r><w:fldChar w:fldCharType="end"/></w:r>
+  </w:p>
+</w:ftr>
+"""
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as package:
+        package.writestr("word/document.xml", document)
+        package.writestr("word/header1.xml", header)
+        package.writestr("word/footer1.xml", footer)
+    text, _revisions, _annotations, warnings = read_docx(buffer.getvalue(), "page-numbers.docx")
+    assert "thirty (30) days" in text
+    assert not any("Header text is present" in item for item in warnings)
+    assert not any("Footer text is present" in item for item in warnings)
+
+
+def test_simple_page_fields_alone_do_not_warn_as_header_footer_text() -> None:
+    """A header/footer with only w:fldSimple PAGE/NUMPAGES is not substantive chrome text."""
+
+    document = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>1.1 Body payment within thirty (30) days.</w:t></w:r></w:p>
+  </w:body>
+</w:document>
+"""
+    header = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p>
+    <w:fldSimple w:instr=" PAGE ">
+      <w:r><w:t>3</w:t></w:r>
+    </w:fldSimple>
+  </w:p>
+</w:hdr>
+"""
+    footer = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:p>
+    <w:fldSimple w:instr=" NUMPAGES ">
+      <w:r><w:t>12</w:t></w:r>
+    </w:fldSimple>
+  </w:p>
+</w:ftr>
+"""
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as package:
+        package.writestr("word/document.xml", document)
+        package.writestr("word/header1.xml", header)
+        package.writestr("word/footer1.xml", footer)
+    text, _revisions, _annotations, warnings = read_docx(buffer.getvalue(), "simple-page-numbers.docx")
+    assert "thirty (30) days" in text
+    assert not any("Header text is present" in item for item in warnings)
+    assert not any("Footer text is present" in item for item in warnings)
+
+
 def test_docx_keeps_accepted_words_and_the_redline() -> None:
     payload = _docx_with_redline_and_table()
     extracted = extract_upload("redline.docx", payload)

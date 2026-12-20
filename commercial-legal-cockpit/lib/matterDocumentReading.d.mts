@@ -1,9 +1,14 @@
+import type { ContractTwinAnalysis, ContractTwinCitation, StatementKind } from "./contracttwinCoreClient";
+
 export class MatterReadingError extends Error {
   status: number;
   constructor(message: string, status?: number);
 }
 
-export const MATTER_READING_LIMITS: { documents: number; characters: number };
+export const MATTER_READING_LIMITS: { documents: number; characters: number; bodyBytes: number };
+
+export function readMatterReadingBody(request: Request): Promise<unknown>;
+export function parseMatterReadingDocumentIds(body: unknown): { baseDocumentId: string; amendmentDocumentIds: string[] };
 
 export type MatterReadingDocument = {
   id: string;
@@ -22,6 +27,23 @@ export type MatterReadingPayload = {
   role: "base" | "amendment";
   text: string;
   filename: string;
+};
+
+export type ProjectedReadingCitation = ContractTwinCitation & {
+  sourceDocumentId: string | null;
+  originalFilename: string;
+};
+
+export type ProjectedReadingDeadline = {
+  id: string;
+  kind: StatementKind;
+  domain: string;
+  description: string;
+  date: string | null;
+  operative: boolean;
+  basis: string;
+  depends_on: string[];
+  citations: ProjectedReadingCitation[];
 };
 
 export function textFromChunks(document: MatterReadingDocument, chunks: string[]): string;
@@ -46,7 +68,18 @@ export function buildMatterReadingRequest(input: {
 };
 
 export function assertReadable(document: MatterReadingDocument): void;
-export function projectReadingFacts(analysis: import("./contracttwinCoreClient").ContractTwinAnalysis, documents: Array<{ id: string; filename: string; serviceName: string }>): Array<import("./contracttwinCoreClient").ContractTwinAnalysis["facts"][number] & { citations: Array<import("./contracttwinCoreClient").ContractTwinCitation & { sourceDocumentId: string | null; originalFilename: string }> }>;
+export function projectReadingFacts(
+  analysis: ContractTwinAnalysis,
+  documents: Array<{ id: string; filename: string; serviceName: string }>,
+): Array<ContractTwinAnalysis["facts"][number] & { citations: ProjectedReadingCitation[] }>;
+export function projectReadingDeadlines(
+  analysis: ContractTwinAnalysis,
+  documents: Array<{ id: string; filename: string; serviceName: string }>,
+): ProjectedReadingDeadline[];
+export function projectReadingDeadlineWarnings(warnings: string[]): string[];
 export function readingFactLabel(fact: { kind: string; operative: boolean }, uncertain: boolean): string;
 
-export function projectReadingCitations(citations: import("./contracttwinCoreClient").ContractTwinCitation[], documents: Array<{ id: string; filename: string; serviceName: string }>): Array<import("./contracttwinCoreClient").ContractTwinCitation & { sourceDocumentId: string | null; originalFilename: string }>;
+export function projectReadingCitations(
+  citations: ContractTwinCitation[],
+  documents: Array<{ id: string; filename: string; serviceName: string }>,
+): ProjectedReadingCitation[];

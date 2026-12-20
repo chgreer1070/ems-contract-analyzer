@@ -15,6 +15,15 @@ export type EconomicsInput = {
   modeledClaim: number;
 };
 
+/**
+ * Inputs persisted on an economics run: the formula inputs plus optional contract facts.
+ * disputedEoAmount is the E&O amount (US dollars) the customer disputes, recorded by counsel
+ * from a source record. It does not change any formula output, so the governed formula version
+ * is unchanged. Absent means "not determinable from sources"; it is never defaulted or estimated.
+ * When present it is finite, non-negative and no greater than terminationExposure.
+ */
+export type EconomicsRunInputs = EconomicsInput & { disputedEoAmount?: number };
+
 export type EconomicsOutput = {
   incrementalReceivable: number;
   workingCapitalCost: number;
@@ -57,4 +66,16 @@ export function calculateEconomics(raw: EconomicsInput): EconomicsOutput {
   const burdenAsPctOfGrossProfit = grossProfit > 0 ? (totalModeledBurden / grossProfit) * 100 : 0;
 
   return { incrementalReceivable, workingCapitalCost, strandedInventoryExposure, warrantyReserve, terminationExposure, liabilityCapGap, grossProfit, totalModeledBurden, burdenAsPctOfGrossProfit };
+}
+
+export type DisputedEoValidation = { ok: true; value: number | null } | { ok: false; error: string };
+
+/** Validates the optional disputed E&O input. Blank, null or undefined is accepted as absent. */
+export function validateDisputedEoAmount(raw: unknown, terminationExposure: number, maxAmount: number): DisputedEoValidation {
+  if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return { ok: true, value: null };
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return { ok: false, error: "disputedEoAmount must be a finite number, or omitted when not determinable." };
+  if (raw < 0) return { ok: false, error: "disputedEoAmount cannot be negative." };
+  if (raw > maxAmount) return { ok: false, error: "disputedEoAmount exceeds the supported modeling range." };
+  if (raw > terminationExposure + 0.005) return { ok: false, error: "disputedEoAmount cannot exceed the unrecovered E&O exposure (termination exposure) for this scenario." };
+  return { ok: true, value: raw };
 }
