@@ -186,7 +186,11 @@ def _clauses(ledger: Ledger, by_id: dict[str, tuple[str, str]]) -> list[ClauseRe
     for number in _section_order(ledger):
         versions.extend(ledger.versions[number])
     for version in versions:
-        if version.text not in by_id[version.document_id][1]:
+        if version.conformed:
+            # A section changed word by word is cited by the instruction that changed it.
+            if version.instruction is None or version.instruction[3] not in by_id[version.instruction[0]][1]:
+                raise RuntimeError(f"Section {version.number} changed by substitution has no verbatim instruction.")
+        elif version.text not in by_id[version.document_id][1]:
             raise RuntimeError(f"Section {version.number} text was not a verbatim slice of its document.")
         records.append(_clause(version, survives=version.survives_termination))
     return records
@@ -249,7 +253,30 @@ def _references(ledger: Ledger, by_id: dict[str, tuple[str, str]]) -> list[Cross
                 continue
             for target, line in cross_references(version):
                 key = (version.number, target, line)
-                if key in seen or line not in by_id[version.document_id][1]:
+                document_id = version.document_id
+                cited = version
+                if version.line_sources is not None:
+                    # Only an unchanged line is written in a document; cite it there.
+                    source = next(
+                        (
+                            sources[0]
+                            for raw, sources in zip(version.text.split("\n"), version.line_sources)
+                            if raw == line and len(sources) == 1 and sources[0][3] == line
+                        ),
+                        None,
+                    )
+                    if source is None:
+                        continue
+                    document_id = source[0]
+                    cited = SectionVersion(
+                        number=version.number,
+                        title=version.title,
+                        text=line,
+                        document_id=source[0],
+                        document_name=source[1],
+                        operative=True,
+                    )
+                if key in seen or line not in by_id[document_id][1]:
                     continue
                 seen.add(key)
                 references.append(
@@ -259,8 +286,8 @@ def _references(ledger: Ledger, by_id: dict[str, tuple[str, str]]) -> list[Cross
                         to_section=target,
                         resolved=target in known,
                         operative=True,
-                        document_id=version.document_id,
-                        citation=_cite(version, quote=line),
+                        document_id=document_id,
+                        citation=_cite(cited, quote=line),
                     )
                 )
     return references
@@ -291,6 +318,9 @@ def _section_order(ledger: Ledger) -> list[str]:
 
 
 def _cite(version: SectionVersion, quote: str | None = None) -> Citation:
+    if quote is None and version.instruction is not None:
+        document_id, document_name, section, line = version.instruction
+        return Citation(document_id=document_id, document_name=document_name, section=section, quote=line)
     return Citation(
         document_id=version.document_id,
         document_name=version.document_name,

@@ -160,6 +160,8 @@ assert.match(panel, /DOCX_OOXML_EVIDENCE/);
 assert.match(panel, /comments and redlines stay off the agreement path/i);
 assert.match(panel, /effective date written in each amendment/);
 assert.match(panel, /order is ambiguous/);
+assert.match(panel, /changes\s+word for word/);
+assert.match(panel, /cites both the amendment and the original/);
 assert.match(route, /calendar: projectReadingCalendar\(analysis, reading\.documents\)/);
 assert.match(panel, /Notice calendar/);
 assert.match(panel, /"Undated"/);
