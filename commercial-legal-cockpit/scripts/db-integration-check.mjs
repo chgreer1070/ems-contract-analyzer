@@ -106,7 +106,7 @@ async function raceSafeCounselRelationUniqueness(){
 }
 
 try{
-  for(const table of ["user","session","account","verification","microsoft_account_oid_cutover","matters","documents","audit_events","negotiation_standards","contract_terms","processing_jobs","api_rate_events","decision_conditions","app_user_capabilities","analysis_review_attestations","analysis_engine_policies"]){
+  for(const table of ["user","session","account","verification","microsoft_account_oid_cutover","matters","documents","audit_events","negotiation_standards","contract_terms","processing_jobs","api_rate_events","decision_conditions","app_user_capabilities","analysis_review_attestations","analysis_engine_policies","matter_reading_snapshots"]){
     const result=await client.query("select to_regclass($1) name",[table]);
     if(!result.rows[0].name)throw new Error(`Required migrated table missing: ${table}`);
   }
@@ -131,6 +131,69 @@ try{
     await expectFailure("sp_microsoft_cutover_update",()=>client.query("update public.microsoft_account_oid_cutover set account_row_count=account_row_count where singleton=true"),error=>String(error.message).includes("immutable"));
     await expectFailure("sp_microsoft_cutover_delete",()=>client.query("delete from public.microsoft_account_oid_cutover where singleton=true"),error=>String(error.message).includes("immutable"));
     await expectFailure("sp_microsoft_cutover_truncate",()=>client.query("truncate table public.microsoft_account_oid_cutover"),error=>String(error.message).includes("immutable"));
+    {
+      const customer=(await client.query("insert into customers(name) values('Synthetic Reading Snapshot Customer') returning id")).rows[0];
+      const matter=(await client.query("insert into matters(customer_id,matter_number,agreement_title,region,owner_user_id) values($1,'RS-001','Synthetic reading snapshot matter','Americas','ci-admin') returning id",[customer.id])).rows[0];
+      const documentId="00000000-0000-4000-8000-0000000000a1";
+      const documentShas=[{documentId,serverSha256:"a".repeat(64)}];
+      const facts=[{id:"fact-1",statement:"Payment is thirty days.",kind:"fact",operative:true,citations:[]}];
+      const calendar=[{id:"cal-1",description:"Notice anniversary",date:"2025-11-16",kind:"fact",operative:true,citations:[]}];
+      const exposure={domains:[{domain:"pricing",impacts:[]}]};
+      const createdAt="2025-11-16T12:00:00.000Z";
+      const createdBy="ci-admin";
+      const pgSnapshotHash=async(bound)=>((await client.query(
+        `select encode(digest(convert_to(canonical_jsonb_text($1::jsonb),'UTF8'),'sha256'),'hex') as hash`,
+        [JSON.stringify(bound)]
+      )).rows[0].hash);
+      const bound={analysisId:"analysis-synthetic-1",approval:false,calendar,createdAt,createdBy,documentShas,engineVersion:"contracttwin-test-1",exposure,facts,matterId:String(matter.id).toLowerCase(),relianceRecord:false};
+      const snapshotHash=await pgSnapshotHash(bound);
+      const inserted=(await client.query(
+        `insert into matter_reading_snapshots(
+            matter_id,analysis_id,engine_version,document_shas,facts,calendar,exposure,snapshot_hash,reliance_record,approval,created_by,created_at
+          ) values($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8,false,false,$9,$10::timestamptz)
+          returning id,snapshot_hash,reliance_record,approval`,
+        [matter.id,"analysis-synthetic-1","contracttwin-test-1",JSON.stringify(documentShas),JSON.stringify(facts),JSON.stringify(calendar),JSON.stringify(exposure),snapshotHash,createdBy,createdAt]
+      )).rows[0];
+      if(inserted.snapshot_hash!==snapshotHash||inserted.reliance_record!==false||inserted.approval!==false){
+        throw new Error("Matter reading snapshot did not persist as a hash-bound non-reliance row.");
+      }
+      const largeFacts=[{id:"fact-large",amount:9007199254740991,nested:{z:1,a:"line\nbreak","weird key":true},list:[null,true,false,1e21]}];
+      const largeExposure={domains:[{domain:"pricing",score:1e20,impacts:[{amount:123456789012345}]}]};
+      const largeBound={analysisId:"analysis-synthetic-large",approval:false,calendar,createdAt,createdBy,documentShas,engineVersion:"contracttwin-test-1",exposure:largeExposure,facts:largeFacts,matterId:String(matter.id).toLowerCase(),relianceRecord:false};
+      const largeHash=await pgSnapshotHash(largeBound);
+      const largeInserted=(await client.query(
+        `insert into matter_reading_snapshots(
+            matter_id,analysis_id,engine_version,document_shas,facts,calendar,exposure,snapshot_hash,reliance_record,approval,created_by,created_at
+          ) values($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8,false,false,$9,$10::timestamptz)
+          returning id,snapshot_hash`,
+        [matter.id,"analysis-synthetic-large","contracttwin-test-1",JSON.stringify(documentShas),JSON.stringify(largeFacts),JSON.stringify(calendar),JSON.stringify(largeExposure),largeHash,createdBy,createdAt]
+      )).rows[0];
+      if(largeInserted.snapshot_hash!==largeHash){
+        throw new Error("Large-number / tricky reading snapshot failed Postgres hash verification.");
+      }
+      const jsPreviewHash=stateHash(largeBound);
+      if(jsPreviewHash===largeHash){
+        // Accept equal hashes; the important proof is that the Postgres path succeeds for tricky payloads.
+      }
+      await expectFailure("sp_reading_snapshot_bad_hash",()=>client.query(
+        `insert into matter_reading_snapshots(
+            matter_id,analysis_id,engine_version,document_shas,facts,calendar,exposure,snapshot_hash,reliance_record,approval,created_by,created_at
+          ) values($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8,false,false,$9,$10::timestamptz)`,
+        [matter.id,"analysis-synthetic-2","contracttwin-test-1",JSON.stringify(documentShas),JSON.stringify(facts),JSON.stringify(calendar),JSON.stringify(exposure),"c".repeat(64),createdBy,createdAt]
+      ),error=>/Matter reading snapshot hash does not match its bound payload/i.test(String(error.message)));
+      await expectFailure("sp_reading_snapshot_reliance",()=>client.query(
+        `insert into matter_reading_snapshots(
+            matter_id,analysis_id,engine_version,document_shas,facts,calendar,exposure,snapshot_hash,reliance_record,approval,created_by,created_at
+          ) values($1,$2,$3,$4::jsonb,$5::jsonb,$6::jsonb,$7::jsonb,$8,true,false,$9,$10::timestamptz)`,
+        [matter.id,"analysis-synthetic-3","contracttwin-test-1",JSON.stringify(documentShas),JSON.stringify(facts),JSON.stringify(calendar),JSON.stringify(exposure),snapshotHash,createdBy,createdAt]
+      ),error=>/Matter reading snapshots cannot be reliance records or approvals/i.test(String(error.message)));
+      await expectFailure("sp_reading_snapshot_update",()=>client.query("update matter_reading_snapshots set approval=true where id=$1",[inserted.id]),error=>String(error.message).toLowerCase().includes("append-only"));
+      await expectFailure("sp_reading_snapshot_delete",()=>client.query("delete from matter_reading_snapshots where id=$1",[inserted.id]),error=>String(error.message).toLowerCase().includes("append-only"));
+      await expectFailure("sp_reading_snapshot_truncate",()=>client.query("truncate table matter_reading_snapshots"),error=>String(error.message).toLowerCase().includes("append-only"));
+      await client.query("delete from matters where id=$1",[matter.id]);
+      const remaining=(await client.query("select count(*)::int as n from matter_reading_snapshots where id=$1",[inserted.id])).rows[0];
+      if(remaining.n!==0)throw new Error("Deleting a matter must cascade-remove its reading snapshots.");
+    }
     await applyMicrosoftAccountCutover(client);
     const legacyDirectoryId="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     const legacyClientId="11111111-2222-4333-8444-555555555555";

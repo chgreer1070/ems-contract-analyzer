@@ -6,6 +6,7 @@ import { ContractTwinRequestError, analyzeAgreementText } from "@/lib/contracttw
 import { databaseConfigured, query } from "@/lib/db";
 import { extractMatterDocxOperativeText } from "@/lib/matterDocxOperativeText";
 import { MatterReadingError, assertReadable, projectReadingCalendar, projectReadingCitations, projectReadingDeadlines, projectReadingFacts, buildMatterReadingRequest, type MatterReadingDocument } from "@/lib/matterDocumentReading.mjs";
+import { MatterReadingSnapshots } from "@/lib/matterReadingSnapshots";
 import { internalErrorResponse } from "@/lib/safeErrors";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -166,19 +167,48 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const facts = projectReadingFacts(analysis, reading.documents);
     const deadlines = projectReadingDeadlines(analysis, reading.documents);
     if (!facts.some(fact => fact.citations.some(citation => citation.quote.trim()))) reading.notes.push("The reading did not include a cited sentence. No operative conclusion can be drawn.");
+    const documentShas = ids.map((documentId) => {
+      const document = stored.rows.find((row) => row.id === documentId);
+      if (!document?.server_sha256) throw new MatterReadingError("A selected document is missing its verified hash.", 409);
+      return { documentId, serverSha256: document.server_sha256.toLowerCase() };
+    });
+    const calendar = projectReadingCalendar(analysis, reading.documents);
+    const exposure = {
+      ...analysis.exposure,
+      domains: analysis.exposure.domains.map((domain) => ({
+        ...domain,
+        impacts: domain.impacts.map((impact) => ({
+          ...impact,
+          citations: projectReadingCitations(impact.citations, reading.documents),
+        })),
+      })),
+    };
+    const readingBindingToken = MatterReadingSnapshots.signReadingBinding(id, {
+      analysisId: analysis.analysis_id,
+      engineVersion: analysis.engine_version,
+      documentShas,
+      facts,
+      calendar,
+      exposure,
+    });
     return Response.json({
       ok: true,
       relianceRecord: false,
       approval: false,
+      analysisId: analysis.analysis_id,
+      engineVersion: analysis.engine_version,
+      documentShas,
+      readingBindingToken,
       disclaimer: analysis.disclaimer,
       notes: [...reading.notes, ...extractionWarnings],
       warnings: analysis.warnings,
       operativeStatusUncertain: analysis.warnings.length > 0 || reading.notes.length > 0 || extractionWarnings.length > 0,
       documents: reading.documents,
       facts,
-      calendar: projectReadingCalendar(analysis, reading.documents),
+      calendar,
       deadlines,
-      impacts: analysis.exposure.domains.flatMap((domain) =>
+      exposure,
+      impacts: exposure.domains.flatMap((domain) =>
         domain.impacts.map((impact) => ({
           domain: domain.domain,
           area: impact.area,
@@ -186,7 +216,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           amount: impact.amount,
           determination: impact.determination,
           kind: impact.kind,
-          citations: projectReadingCitations(impact.citations, reading.documents),
+          citations: impact.citations,
           source_fact_ids: impact.source_fact_ids,
         })),
       ),
