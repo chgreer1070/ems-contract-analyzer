@@ -3,16 +3,35 @@
 from __future__ import annotations
 
 from io import BytesIO
+from zipfile import ZipFile
 
 from docx import Document
 from fastapi.testclient import TestClient
 
 from contracttwin.api import app
-from contracttwin.ingest import IngestError, extract_upload
+from contracttwin.ingest import MAX_UPLOAD_BYTES, IngestError, extract_upload
 
 from .conftest import API_HEADERS, FIXTURES, read_fixture
 
+# Keep extract/read caps aligned with the cockpit document upload ceiling.
+COCKPIT_MAX_UPLOAD_BYTES = 75 * 1024 * 1024
+
 client = TestClient(app, headers=API_HEADERS)
+
+
+def test_upload_byte_limit_matches_cockpit_ceiling() -> None:
+    assert MAX_UPLOAD_BYTES == COCKPIT_MAX_UPLOAD_BYTES
+
+
+def test_oversized_docx_is_refused_at_extract() -> None:
+    payload = b"PK" + (b"x" * MAX_UPLOAD_BYTES)
+    try:
+        extract_upload("too-large.docx", payload)
+    except IngestError as exc:
+        assert "larger than" in str(exc)
+        assert str(MAX_UPLOAD_BYTES) in str(exc)
+    else:
+        raise AssertionError("expected oversized DOCX to be refused")
 
 
 def test_word_round_trip_keeps_the_amendment_result() -> None:
@@ -88,6 +107,7 @@ def test_health_and_unsupported_file() -> None:
     assert schema.status_code == 200
     assert "/v1/agreements" in schema.json()["paths"]
     assert "/v1/agreements/files" in schema.json()["paths"]
+    assert "/v1/documents/extract" in schema.json()["paths"]
     try:
         extract_upload("notes.xlsx", b"not a workbook")
     except IngestError as exc:
@@ -96,6 +116,40 @@ def test_health_and_unsupported_file() -> None:
         raise AssertionError("An unsupported file should be refused.")
     empty = client.post("/v1/agreements", json={"base": {"name": "Empty", "role": "base", "text": "   "}})
     assert empty.status_code == 400
+
+
+def test_extract_endpoint_keeps_comments_and_redlines_off_operative_text() -> None:
+    payload = _docx_with_redline_and_comment()
+    response = client.post(
+        "/v1/documents/extract",
+        files=[
+            (
+                "file",
+                (
+                    "negotiated-msa.docx",
+                    payload,
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ),
+            )
+        ],
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert "sixty (60)" in body["text"]
+    assert "forty-five (45)" not in body["text"]
+    assert "COMMENT_LEAK_MARKER" not in body["text"]
+    assert any(item["kind"] == "deletion" and "forty-five (45)" in item["text"] for item in body["revisions"])
+    assert any(
+        item["kind"] == "comment" and "COMMENT_LEAK_MARKER" in item["text"] and item["operative"] is False
+        for item in body["annotations"]
+    )
+
+    refused = client.post(
+        "/v1/documents/extract",
+        files=[("file", ("corrupt.docx", b"not-a-word-file", "application/octet-stream"))],
+    )
+    assert refused.status_code == 400
+    assert refused.json()["detail"] == "corrupt.docx is not a Word file."
 
 
 def test_same_text_returns_the_same_id() -> None:
@@ -115,6 +169,39 @@ def _docx_bytes(text: str) -> bytes:
         document.add_paragraph(line)
     buffer = BytesIO()
     document.save(buffer)
+    return buffer.getvalue()
+
+
+def _docx_with_redline_and_comment() -> bytes:
+    """Synthetic Word file with a tracked change and a comment (not operative text)."""
+
+    document = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:r><w:t xml:space="preserve">1.1 Payment. Customer shall pay each undisputed invoice within </w:t></w:r>
+      <w:del><w:r><w:delText>forty-five (45)</w:delText></w:r></w:del>
+      <w:ins><w:r><w:t>sixty (60)</w:t></w:r></w:ins>
+      <w:r><w:t> days after the invoice date (Net 60).</w:t></w:r>
+      <w:commentRangeStart w:id="1"/>
+      <w:r><w:t xml:space="preserve"> Accepted words stay.</w:t></w:r>
+      <w:commentRangeEnd w:id="1"/>
+      <w:r><w:commentReference w:id="1"/></w:r>
+    </w:p>
+  </w:body>
+</w:document>
+"""
+    comments = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:comment w:id="1" w:author="Ada Reviewer" w:date="2025-03-01T00:00:00Z">
+    <w:p><w:r><w:t>COMMENT_LEAK_MARKER not contract text.</w:t></w:r></w:p>
+  </w:comment>
+</w:comments>
+"""
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as package:
+        package.writestr("word/document.xml", document)
+        package.writestr("word/comments.xml", comments)
     return buffer.getvalue()
 
 

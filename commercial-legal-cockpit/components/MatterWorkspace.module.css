@@ -35,3 +35,5 @@
 .shell button:focus-visible,.shell a:focus-visible,.shell input:focus-visible,.shell select:focus-visible,.shell textarea:focus-visible,.shell summary:focus-visible{outline:3px solid #2f6cae;outline-offset:2px}
 .shell button:disabled{cursor:not-allowed;opacity:.58}
 @media(max-width:700px){.evidenceList{grid-template-columns:1fr}.decisionPacket{padding:13px}}
+
+.eoWaterfall{margin-top:18px}

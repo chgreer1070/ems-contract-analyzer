@@ -3,9 +3,24 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import * as helpers from '../lib/matterDocumentReading.mjs';
 const require = createRequire(import.meta.url);
+const contracttwinSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../contracttwin/src');
+const pythonEnv = {
+  ...process.env,
+  PYTHONPATH: [contracttwinSrc, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+};
+const pythonBin = (() => {
+  try {
+    execFileSync('python', ['-V'], { stdio: 'ignore', env: pythonEnv });
+    return 'python';
+  } catch {
+    return 'python3';
+  }
+})();
 function load(path, mocks) {
   const code = ts.transpileModule(readFileSync(path, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
@@ -42,12 +57,19 @@ const { POST } = load('app/api/matters/[id]/reading/route.ts', {
   '@/lib/db': { databaseConfigured: () => true, query: async (_sql, [_matter, ids]) => ({ rows: structuredClone(documents.filter(d => ids.includes(d.id))) }) },
   '@/lib/matterDocumentReading.mjs': helpers,
   '@/lib/documentExtraction': { extractDocument },
+  '@/lib/matterDocxOperativeText': {
+    extractMatterDocxOperativeText: async () => {
+      throw new ContractTwinRequestError('Word extract is covered by matter-docx-reading-check.', 400);
+    },
+  },
   '@/lib/safeErrors': { internalErrorResponse: error => { throw error; } },
   '@vercel/blob': { get: async path => ({ statusCode: 200, stream: new Response(texts[path] + (tamper ? 'tampered' : '')).body }) },
-  '@/lib/contracttwinCoreClient': { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => {
+  '@/lib/contracttwinCoreClient': {
+    ContractTwinRequestError,
+    analyzeAgreementText: async (_url, body) => {
     sent = body; serviceCalls++;
     if (changeDuringAnalysis) documents[0].security_scan_status = "QUARANTINED";
-    const raw = execFileSync('python', ['-c', `import json,sys
+    const raw = execFileSync(pythonBin, ['-c', `import json,sys
 from contracttwin.models import AgreementInput
 from contracttwin.pipeline import AnalysisRequest,analyze
 x=AgreementInput.model_validate(json.load(sys.stdin))
@@ -56,7 +78,7 @@ try:
 except ValueError as exc:
     print('REFUSAL:' + str(exc))
 else:
-    print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8' });
+    print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8', env: pythonEnv });
     if (raw.startsWith('REFUSAL:')) throw new ContractTwinRequestError(raw.slice('REFUSAL:'.length).trim(), 400);
     return JSON.parse(raw);
   } },
@@ -272,3 +294,115 @@ for (const entry of result.body.calendar) for (const citation of entry.citations
   assert.ok(texts[baseId].includes(citation.quote), 'Calendar citations quote the stored source text');
 }
 console.log('CALENDAR ' + JSON.stringify(result.body.calendar.map(entry => ({ date: entry.date, domain: entry.domain, kind: entry.kind }))));
+
+const { POST: postDeadlines } = load('app/api/matters/[id]/reading/deadlines/route.ts', {
+  '@/lib/access': { accessErrorResponse: () => null, requireMatterAccess: async () => {} },
+  '@/lib/db': { databaseConfigured: () => true, query: async (_sql, [_matter, ids]) => ({ rows: structuredClone(documents.filter(d => ids.includes(d.id))) }) },
+  '@/lib/matterDocumentReading.mjs': helpers,
+  '@/lib/documentExtraction': { extractDocument },
+  '@/lib/matterDocxOperativeText': {
+    extractMatterDocxOperativeText: async () => {
+      throw new ContractTwinRequestError('Word extract is covered by matter-docx-reading-check.', 400);
+    },
+  },
+  '@/lib/safeErrors': { internalErrorResponse: error => { throw error; } },
+  '@vercel/blob': { get: async path => ({ statusCode: 200, stream: new Response(texts[path] + (tamper ? 'tampered' : '')).body }) },
+  '@/lib/contracttwinCoreClient': { ContractTwinRequestError, analyzeAgreementText: async (_url, body) => {
+    const raw = execFileSync(pythonBin, ['-c', `import json,sys
+from contracttwin.models import AgreementInput
+from contracttwin.pipeline import AnalysisRequest,analyze
+x=AgreementInput.model_validate(json.load(sys.stdin))
+try:
+    r=analyze(AnalysisRequest(base_name=x.base.name,base_text=x.base.text,base_filename=x.base.filename,amendments=[(a.name,a.text,a.effective_date) for a in x.amendments],amendment_filenames=[a.filename for a in x.amendments]))
+except ValueError as exc:
+    print('REFUSAL:' + str(exc))
+else:
+    print(r.model_dump_json())`], { input: JSON.stringify(body), encoding: 'utf8', env: pythonEnv });
+    if (raw.startsWith('REFUSAL:')) throw new ContractTwinRequestError(raw.slice('REFUSAL:'.length).trim(), 400);
+    return JSON.parse(raw);
+  } },
+});
+fixture();
+texts[baseId] = readFileSync('../contracttwin/tests/fixtures/harborline_msa.txt', 'utf8');
+texts[aId] = readFileSync('../contracttwin/tests/fixtures/harborline_amendment_1.txt', 'utf8');
+documents[0].filename = 'harborline_msa.txt';
+documents[0].server_sha256 = hash(texts[baseId]);
+documents[1].filename = 'harborline_amendment_1.txt';
+documents[1].server_sha256 = hash(texts[aId]);
+const deadlinesRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [aId] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+assert.equal(deadlinesRes.status, 200);
+const deadlinesBody = await deadlinesRes.json();
+assert.equal(deadlinesBody.ok, true);
+assert.equal(deadlinesBody.relianceRecord, false);
+assert.equal(deadlinesBody.approval, false);
+assert.equal(deadlinesBody.operativeStatusUncertain, false);
+assert.deepEqual(deadlinesBody.warnings, []);
+assert.equal('impacts' in deadlinesBody, false);
+assert.deepEqual(deadlinesBody.deadlines.map(d => [d.date, d.kind, d.domain]), [
+  ['2024-01-15', 'fact', 'general'],
+  ['2027-01-14', 'fact', 'general'],
+  ['2025-03-01', 'fact', 'general'],
+  ['2025-01-15', 'inference', 'pricing'],
+  ['2024-11-16', 'inference', 'notice'],
+  ['2026-01-15', 'inference', 'pricing'],
+  ['2025-11-16', 'inference', 'notice'],
+  [null, 'fact', 'excess_and_obsolete'],
+  ['2025-07-14', 'inference', 'excess_and_obsolete'],
+  [null, 'fact', 'termination'],
+]);
+assert.doesNotMatch(JSON.stringify(deadlinesBody.deadlines), /2025-07-21/);
+const priceNotices = deadlinesBody.deadlines.filter(d => d.domain === 'notice');
+assert.deepEqual(priceNotices.map(d => d.date), ['2024-11-16', '2025-11-16']);
+assert.ok(priceNotices.every(d => new Set(d.citations.map(c => c.quote)).size >= 2));
+assert.ok(deadlinesBody.deadlines.every(d => !('amount' in d) && !('currency' in d)));
+const convenienceTermination = deadlinesBody.deadlines.find(d => d.domain === 'termination');
+assert.ok(convenienceTermination);
+assert.equal(convenienceTermination.date, null);
+assert.match(convenienceTermination.description, /30 days/);
+
+// AC3(a) live Python: Harborline base only -> E&O rule only, no E&O date
+const baseOnlyRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+const baseOnlyBody = await baseOnlyRes.json();
+const baseOnlyEo = baseOnlyBody.deadlines.filter(d => d.domain === 'excess_and_obsolete');
+assert.equal(baseOnlyEo.length, 1);
+assert.equal(baseOnlyEo[0].date, null);
+assert.match(baseOnlyEo[0].description, /15 business days.*cannot be determined/);
+
+// AC3(b) live Python: missing business-day meaning -> undated with reason
+texts[baseId] = '1. Notices\n\n1.1 E&O Notice. Customer shall give written notice of claimed Excess and Obsolete inventory no later than ten (10) business days after June 30, 2025.\n';
+documents[0].filename = 'missing-business-day.txt';
+documents[0].server_sha256 = hash(texts[baseId]);
+const noBizRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+const noBizBody = await noBizRes.json();
+assert.ok(noBizBody.deadlines.every(d => d.date === null));
+assert.ok(noBizBody.deadlines.some(d => /business-day meaning is missing.*cannot be determined/.test(d.description)));
+
+// AC5 live Python: February 29 effective date -> Assumption item + 2024-12-30 and 2025-02-28 naming it
+texts[baseId] = 'LEAP AGREEMENT\n\nThis Leap Agreement is entered into as of February 29, 2024 (the "Effective Date"), by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\nThe initial term begins on the Effective Date and continues until March 1, 2025.\n\n1. Pricing\n\n1.1 Price Notice. Manufacturer shall give written notice at least sixty (60) days before each anniversary of the Effective Date before an annual price adjustment may take effect.\n';
+documents[0].filename = 'leap-msa.txt';
+documents[0].server_sha256 = hash(texts[baseId]);
+const leapRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+const leapBody = await leapRes.json();
+const leapAssumption = leapBody.deadlines.find(d => d.kind === 'assumption');
+assert.ok(leapAssumption);
+assert.match(leapAssumption.citations[0].quote, /February 29, 2024 \(the "Effective Date"\)/);
+for (const iso of ['2024-12-30', '2025-02-28']) {
+  const row = leapBody.deadlines.find(d => d.date === iso);
+  assert.ok(row && row.depends_on.includes(leapAssumption.id));
+}
+
+// Cedarline live Python: effective date plus undated termination/EOL periods; no dollar amounts
+texts[baseId] = readFileSync('../contracttwin/tests/fixtures/cedarline_terms.txt', 'utf8');
+documents[0].filename = 'cedarline_terms.txt';
+documents[0].server_sha256 = hash(texts[baseId]);
+const cedarRes = await postDeadlines(new Request('http://local/reading/deadlines', { method: 'POST', body: JSON.stringify({ baseDocumentId: baseId, amendmentDocumentIds: [] }) }), { params: Promise.resolve({ id: 'synthetic-matter' }) });
+const cedarBody = await cedarRes.json();
+assert.deepEqual(cedarBody.deadlines.map(d => [d.date, d.domain]), [
+  ['2025-02-01', 'general'],
+  [null, 'termination'],
+  [null, 'forecast'],
+]);
+assert.doesNotMatch(JSON.stringify(cedarBody.deadlines), /250000/);
+
+console.log('HARBORLINE_DEADLINES_JSON ' + JSON.stringify(deadlinesBody));
+
