@@ -107,6 +107,34 @@ def test_change_rule_does_not_clear_an_actual_condition_on_the_current_price():
         assert not _rates(_read(NAMED + ". " + change + " " + condition))
 
 
+@pytest.mark.parametrize("other_rule", [
+    "Late-payment interest accrues at a rate of 1% after thirty (30) days.",
+    "Interest accrues after thirty (30) days at the applicable rate.",
+    "Late fees are applicable after thirty (30) days.",
+    "The exchange rate is fixed upon receipt of each order.",
+    "An annual defect rate review applies after the first year.",
+])
+def test_independent_rate_obligations_do_not_qualify_the_unit_price(other_rule):
+    first = "1.1 The unit price for product NW-300 is USD 5.00 per unit."
+    result = analyze(AnalysisRequest("Synthetic", "1. Pricing\n\n" + first + "\n" + other_rule, []))
+    (rate,) = _rates(result)
+    assert rate.operative and rate.attributes["unit_price"] == "5.00"
+    assert rate.citations[0].quote == first
+    assert not any("conditional" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("condition", [
+    "This unit price applies only after interest is paid.",
+    "This rate requires approval of the exchange rate.",
+    "The rate applies only if there are no late fees.",
+    "This price is conditional upon a defect rate below 1%.",
+    "Applies only after payment of late fees.",
+    "If Customer pays interest in full.",
+])
+def test_nonprice_rate_can_still_be_a_condition_on_the_stated_price(condition):
+    assert not _rates(_read(NAMED + ".\n" + condition))
+
+
 def test_linked_condition_keeps_independent_price_and_other_terms():
     second = "Product X-2 is priced at USD 4.50 per unit."
     result = _read(

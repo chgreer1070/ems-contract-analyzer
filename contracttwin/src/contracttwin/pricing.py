@@ -96,6 +96,14 @@ _GROUP_PRICE = re.compile(
     re.IGNORECASE,
 )
 _FORWARD_PREFIX = re.compile(r"^\s*(?:for\s+orders?|if|provided|subject\s+to|effective)\b", re.I)
+_OTHER_RATE_SUBJECT = re.compile(
+    r"\b(?:interest|late[- ](?:fees?|charges?|payment)|overdue (?:payments?|invoices?)"
+    r"|(?:exchange|tax|defect|failure|reject|rejection|scrap|yield) rates?)\b", re.I,
+)
+_DIRECT_PRICE_REFERENCE = re.compile(
+    r"\b(?:prices?|pricing|priced|(?:unit|product|quoted|stated|this|that|such|the|these|those) rates?)\b"
+    r"|^\s*(?:rates?|(?:this|it) applies|only|subject to|if|provided|effective|eligible|applies|for orders?|MOQ|minimum orders?)\b", re.I,
+)
 _CHANGE_RULE = re.compile(
     r"^\s*(?:(?:any|all|a|the|each)\s+)?(?:future\s+|subsequent\s+)?"
     r"(?:(?:unit\s+)?(?:price|rate)\s+(?:adjustments?|changes?|increases?|revisions?)"
@@ -138,6 +146,15 @@ def _conditional(context: str, *, group_only: bool = False) -> bool:
     for phrase in re.split(boundaries, context, flags=re.IGNORECASE):
         phrase = re.split(r",\s*(?:formerly|previously)\s+(?=USD|US\$|\$)", phrase, maxsplit=1, flags=re.IGNORECASE)[0]
         if group_only and not _GROUP_PRICE.search(phrase):
+            continue
+        # "Rate" or "applies" in an independent payment or quality rule
+        # is not a link to the price. A direct reference still qualifies it.
+        if (
+            _OTHER_RATE_SUBJECT.search(phrase)
+            and not _DIRECT_PRICE_REFERENCE.search(phrase)
+            and not _amount_per_unit(phrase)
+            and not _GROUP_PRICE.search(phrase)
+        ):
             continue
         # A separate process for changing a rate does not qualify the rate
         # already stated. Keep checking any phrase with a price of its own

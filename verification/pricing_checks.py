@@ -190,6 +190,8 @@ def run():
     return _model() + [
         _read("flat", p + ".", "3.25"),
         _read("future-change", p + ". Future price adjustments require thirty (30) days of prior written notice.", "3.25"),
+        _read("separate-interest", p + ". Late-payment interest accrues at a rate of 1% after thirty (30) days.", "3.25"),
+        _read("linked-interest", p + ". This rate applies only after interest is paid."),
         _read("numbered-product", "Product NW-100 is priced at USD 3.25 per unit.", "3.25", prefix="1.1 "),
         _read("numbered-threshold", "1000 units: Product NW-100 is priced at USD 3.25 per unit.", prefix="1.1 "),
         _read("independent", p + " regardless of order volume.", "3.25"),
