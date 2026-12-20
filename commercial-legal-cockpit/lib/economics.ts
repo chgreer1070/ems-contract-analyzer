@@ -1,3 +1,4 @@
+import { usdCents, type InventoryReconciliation } from "./inventoryReconciliation";
 export { ECONOMICS_FORMULA_VERSION } from "@/lib/engineVersions";
 
 export type EconomicsInput = {
@@ -22,7 +23,7 @@ export type EconomicsInput = {
  * is unchanged. Absent means "not determinable from sources"; it is never defaulted or estimated.
  * When present it is finite, non-negative and no greater than terminationExposure.
  */
-export type EconomicsRunInputs = EconomicsInput & { disputedEoAmount?: number };
+export type EconomicsRunInputs = EconomicsInput & { disputedEoAmount?: number; inventoryReconciliation?: InventoryReconciliation };
 
 export type EconomicsOutput = {
   incrementalReceivable: number;
@@ -40,6 +41,7 @@ const finite = (value: number) => Number.isFinite(value) ? value : 0;
 const nonNegative = (value: number) => Math.max(0, finite(value));
 const pct = (value: number) => Math.min(100, Math.max(0, finite(value))) / 100;
 
+/** Low-level formula. Call with reconciled net inventory, never raw overlapping balances. */
 export function calculateEconomics(raw: EconomicsInput): EconomicsOutput {
   const annualRevenue = nonNegative(raw.annualRevenue);
   const grossMargin = pct(raw.grossMarginPct);
@@ -76,6 +78,9 @@ export function validateDisputedEoAmount(raw: unknown, terminationExposure: numb
   if (typeof raw !== "number" || !Number.isFinite(raw)) return { ok: false, error: "disputedEoAmount must be a finite number, or omitted when not determinable." };
   if (raw < 0) return { ok: false, error: "disputedEoAmount cannot be negative." };
   if (raw > maxAmount) return { ok: false, error: "disputedEoAmount exceeds the supported modeling range." };
-  if (raw > terminationExposure + 0.005) return { ok: false, error: "disputedEoAmount cannot exceed the unrecovered E&O exposure (termination exposure) for this scenario." };
+  if (usdCents(raw) === null) return { ok: false, error: "disputedEoAmount must use whole USD cents in the supported range." };
+  // Only absorb binary representation noise, never a half-cent business tolerance.
+  const noise = Math.min(0.0001, Number.EPSILON * Math.abs(terminationExposure) * 4);
+  if (!Number.isFinite(terminationExposure) || terminationExposure < 0 || raw > terminationExposure + noise) return { ok: false, error: "disputedEoAmount cannot exceed the unrecovered E&O exposure (termination exposure) for this scenario." };
   return { ok: true, value: raw };
 }

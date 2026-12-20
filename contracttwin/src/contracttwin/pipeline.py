@@ -378,14 +378,17 @@ def _flag_conflicts(facts: list[Fact], warnings: list[str]) -> None:
         "ncnr_days",
         "notice_business_days",
         "notice_days_before_anniversary",
+        "notice_days_after_anniversary",
         "adjustment_cap_percent",
     )
     for key in keys:
-        groups: dict[str | None, list[Fact]] = {}
+        groups = {}
         for fact in facts:
             if fact.operative and key in fact.attributes:
-                groups.setdefault(fact.section, []).append(fact)
-        for section, group in groups.items():
+                # Distinct triggers or parties in one section are not competing values.
+                scope = tuple(fact.attributes.get(k) for k in ("notice_party", "anchor_date", "anchor_relation"))
+                groups.setdefault((fact.section, scope), []).append(fact)
+        for (section, _), group in groups.items():
             values = {str(fact.attributes[key]) for fact in group}
             if len(values) < 2:
                 continue

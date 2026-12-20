@@ -8,7 +8,7 @@
     "start": "next start",
     "typecheck": "next typegen && tsc --noEmit",
     "test:reading-page": "playwright test",
-    "test:economics": "node scripts/economics-check.mjs && node scripts/eo-waterfall-check.mjs",
+    "test:economics": "node scripts/economics-check.mjs && node scripts/eo-waterfall-check.mjs && node scripts/eo-reconciliation-check.mjs",
     "test:eo-waterfall": "node scripts/eo-waterfall-check.mjs",
     "test:eo-waterfall-refresh": "node scripts/eo-waterfall-refresh-check.mjs",
     "test:corpus": "node scripts/corpus-check.mjs",

@@ -1,3 +1,4 @@
+import { reconcileInventory } from "@/lib/inventoryReconciliation";
 import { accessErrorResponse, getPrincipal, requireMatterAccess } from "@/lib/access";
 import { databaseConfigured, withTransaction } from "@/lib/db";
 import { calculateEconomics, ECONOMICS_FORMULA_VERSION, validateDisputedEoAmount, type EconomicsInput, type EconomicsRunInputs } from "@/lib/economics";
@@ -8,6 +9,7 @@ type RequestBody=EconomicsInput&{
   matterId?:string;
   agreementVersionId?:string;
   persist?:boolean;
+  inventoryLedger?:string;
 };
 
 const MAX_AMOUNT=1_000_000_000_000_000;
@@ -59,14 +61,22 @@ export async function POST(request:Request){
     for(const field of ["paymentDays","baselinePaymentDays"] as const){
       if(input[field]>MAX_DAYS)return Response.json({ok:false,error:`${field} cannot exceed ${MAX_DAYS} days.`},{status:400});
     }
-    const result=calculateEconomics(input);
+    const inventory = reconcileInventory(input.inventoryOnHand, input.ncnrExposure, body.inventoryLedger);
+    if (!inventory.ok) return Response.json({ok:false,error:inventory.error},{status:400});
+    const netInput = { ...input, inventoryOnHand: inventory.inventoryOnHand, ncnrExposure: inventory.ncnrExposure };
+    const result=calculateEconomics(netInput);
     if(Object.values(result).some(value=>!Number.isFinite(value))){
       return Response.json({ok:false,error:"The economics result exceeds the supported modeling range."},{status:422});
     }
     // Optional disputed E&O contract fact. Validated here, stored with the other inputs, never defaulted.
     const disputed=validateDisputedEoAmount((body as {disputedEoAmount?:unknown}).disputedEoAmount,result.terminationExposure,MAX_AMOUNT);
     if(!disputed.ok)return Response.json({ok:false,error:disputed.error},{status:400});
-    const storedInput:EconomicsRunInputs=disputed.value===null?input:{...input,disputedEoAmount:disputed.value};
+    const storedInput: EconomicsRunInputs = { ...netInput };
+    if (inventory.evidence) storedInput.inventoryReconciliation = inventory.evidence;
+    if (disputed.value !== null) storedInput.disputedEoAmount = disputed.value;
+    const inventorySummary = inventory.evidence && {
+      overlap: inventory.evidence.overlap, recovered: inventory.evidence.recovered, net: inventory.evidence.net
+    };
 
     let runId:string|null=null;
     let reviewStatus:string|null=null;
@@ -105,7 +115,7 @@ export async function POST(request:Request){
     }
 
     return Response.json({
-      ok:true,result,disputedEoAmount:disputed.value,runId,persisted:runId!==null,
+      ok:true,result,inventorySummary,disputedEoAmount:disputed.value,runId,persisted:runId!==null,
       agreementVersionId:runId?body.agreementVersionId:null,
       reviewStatus,formulaVersion:ECONOMICS_FORMULA_VERSION
     });

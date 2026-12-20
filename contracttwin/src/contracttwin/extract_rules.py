@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 from contracttwin.precedence import Ledger, SectionVersion
-from contracttwin.pricing import looks_like_price_table, read_prices
+from contracttwin.pricing import conditional_price_lines, looks_like_price_table, read_prices
 from contracttwin.quote_check import Candidate
 from contracttwin.segment import match_heading
 from contracttwin.terms import term_candidates
@@ -19,6 +19,7 @@ from contracttwin.textutil import (
     amendment_effective_date_on_line,
     date_after_phrase,
     find_dates,
+    iter_dates,
     joined_declaration,
     parenthetical_agrees,
 )
@@ -133,6 +134,7 @@ def _preamble_facts(version: SectionVersion, agreement: bool) -> list[Candidate]
 
 def _section_facts(version: SectionVersion, warnings: list[str]) -> list[Candidate]:
     found: list[Candidate] = []
+    withheld_prices = conditional_price_lines(version.text, warnings, version.number)
     for index, raw_line in enumerate(version.text.split("\n")):
         if not raw_line.strip():
             continue
@@ -141,8 +143,8 @@ def _section_facts(version: SectionVersion, warnings: list[str]) -> list[Candida
         found.extend(_definitions(line, version))
         found.extend(_days(line, version, warnings))
         found.extend(_percents(line, version, warnings))
-        price = PRICE_RE.search(line)
-        if price is None:
+        price = PRICE_RE.search(line) if index not in withheld_prices else None
+        if price is None and index not in withheld_prices:
             found.extend(_broad_prices(line, version, warnings))
         if price and not _span_is_historical(line, price.start(), price.end()):
             per_unit = "per unit" in line.lower()
@@ -398,10 +400,21 @@ def _definitions(line: str, version: SectionVersion) -> list[Candidate]:
         if day_match and parenthetical_agrees(day_match.group("label"), int(day_match.group("num"))):
             if _is_firm_or_ncnr(term, line):
                 attributes["ncnr_days"] = int(day_match.group("num"))
-        if "Business Day" in term:
-            attributes["business_day_weekends_excluded"] = "Saturday" in line and "Sunday" in line
-            attributes["business_day_holidays_excluded"] = "public holidays are not excluded" not in line.lower() and "holiday" in line.lower()
-            if "public holidays are not excluded" in line.lower():
+        if term.casefold() == "business day":
+            meaning = match.group("meaning").strip().casefold()
+            # A mention of Saturday and Sunday alone proves neither inclusion nor exclusion.
+            meaning = re.sub(r"\. (?:the parties agree that )?public holidays are not excluded\.?$", "", meaning)
+            rule = re.fullmatch(
+                r"(?:any|every|a) (?:calendar )?day,? (other than|except|excluding|including) "
+                r"(?:a )?saturday,? (?:and |or )?(?:a )?sunday(?:,? (?:and |or )?(?:public )?holidays)?\.?",
+                meaning,
+            )
+            if rule:
+                excludes = rule[1] != "including"
+                attributes["business_day_weekends_excluded"] = excludes
+                attributes["business_day_holidays_excluded"] = excludes and "holiday" in meaning
+            elif meaning.rstrip(".") in ("monday through friday", "monday to friday"):
+                attributes["business_day_weekends_excluded"] = True
                 attributes["business_day_holidays_excluded"] = False
         found.append(
             Candidate(
@@ -435,11 +448,29 @@ def _days(line: str, version: SectionVersion, warnings: list[str]) -> list[Candi
         historical = _span_is_historical(line, match.start(), match.end())
         operative = version.operative and not historical
         attributes: dict[str, str | int | float | bool | None] = {key: digits}
+        if key.startswith("notice_"):
+            prefix = re.split(r"[.;]", line[:match.start("num")])[-1]
+            party = re.search(
+                r"\b(customer|manufacturer|supplier|buyer|seller|either party)\s+(?:shall|must|may)\b",
+                prefix, re.I,
+            )
+            if party:
+                attributes["notice_party"] = party[1].casefold()
         if key == "notice_business_days":
-            anchor = date_after_phrase(line, "after") or date_after_phrase(line, "ending")
-            if anchor is not None:
-                attributes["anchor_date"] = anchor.isoformat()
-                attributes["anchor_relation"] = "business_days_after"
+            # Only bind a date immediately following this count and its trigger.
+            # Never borrow the next date from a second sentence or another obligation.
+            relation = re.match(r"\s+(before|prior to|after|following)\s+", line[match.end():], re.I)
+            if relation:
+                direction = "before" if relation[1].lower() in ("before", "prior to") else "after"
+                attributes["anchor_relation"] = f"business_days_{direction}"
+                target = re.split(r"[.;]", line[match.end() + relation.end():], maxsplit=1)[0]
+                quarter = re.match(r"(?:the )?(?:end of (?:the )?)?(?:calendar )?quarter\b", target, re.I)
+                if quarter:
+                    attributes["quarter_notice"] = True
+                    target = re.sub(r"^\s+ending\s+", "", target[quarter.end():], flags=re.I)
+                dates = iter_dates(re.split(r",?\s+see also\b", target, maxsplit=1, flags=re.I)[0])
+                if len(dates) == 1 and dates[0][0] == 0 and not re.search(r"\b(?:or|whichever)\b", target, re.I):
+                    attributes["anchor_date"] = dates[0][1].isoformat()
             attributes["notice_topic"] = (
                 "excess_and_obsolete"
                 if any(word in line.lower() for word in ("excess and obsolete", "e&o", "obsolete"))
@@ -607,6 +638,14 @@ def _day_key(line: str, unit: str, start: int, end: int) -> tuple[str, str | Non
     if "non-cancellable" in window or "ncnr" in window or "firm period" in window:
         return "ncnr", "ncnr_days"
     if "notice" in window and unit == "days" and "anniversary" in window:
+        direction = re.match(
+            r"\s+(before|prior to|after|following)\s+(?:each|every) (?:annual )?anniversary of (?:the )?effective date\b",
+            line[end:], re.I,
+        )
+        if not direction:
+            return "notice", "notice_days_unresolved_anniversary"
+        if direction[1].lower() in ("after", "following"):
+            return "notice", "notice_days_after_anniversary"
         return "notice", "notice_days_before_anniversary"
     if "notice" in window and unit == "days":
         return "notice", "notice_days"
@@ -628,6 +667,8 @@ def _day_statement(key: str, digits: int, operative: bool, line: str) -> str:
         "ncnr_days": f"{status} non-cancellable, non-returnable firm period is {digits} days.",
         "notice_business_days": f"{status} notice period is {digits} business days.",
         "notice_days_before_anniversary": f"{status} price notice must be given {digits} days before the anniversary.",
+        "notice_days_after_anniversary": f"{status} price notice must be given {digits} days after the anniversary.",
+        "notice_days_unresolved_anniversary": f"{status} notice period is {digits} days. The anniversary rule requires review.",
         "notice_days": f"{status} notice period is {digits} days.",
         "standard_material_window_days": f"{status} standard-material window is {digits} days.",
     }

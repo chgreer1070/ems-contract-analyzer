@@ -52,8 +52,39 @@ _SPELLED = re.compile(
     r"(?:\s+and\s+(?P<cents>[A-Za-z][A-Za-z \-]{0,40}?)\s+cents?)?\s*\(\s*$",
     re.IGNORECASE,
 )
-_TIERED = re.compile(
-    r"\b(?:tier\w*|volume|quantit\w*|break)\b|\b\d[\d,]*\s*(?:-|to|through)\s*\d[\d,]*\s+(?:units|pieces|pcs)\b|\b\d[\d,]*\+",
+# Both the named-product and the general reader emit a scalar, with no place
+# to retain a condition. Check for price qualifications before filtering money
+# candidates. A single rate can have a threshold too.
+_AMOUNT = re.compile(MONEY_RE.pattern, re.IGNORECASE)
+_COUNT = (
+    r"\d[\d,]*(?:\s*(?:[-–—]|to|through)\s*\d[\d,]*)?(?:\s*\+)?\s*"
+    r"(?:units?|pieces?|pcs?|ea|boards?|assemblies|products?|parts?|items?)\b"
+)
+_VOLUME = (
+    r"(?:(?:order|annual|monthly|quarterly|purchase|production)\s+){0,2}"
+    r"(?:volumes?|quantit(?:y|ies)|qty|order\s+sizes?)\b"
+)
+_INDEPENDENT = re.compile(
+    rf"\b(?:regardless\s+of|irrespective\s+of|independent\s+of|without\s+regard\s+to)\s+{_VOLUME}"
+    rf"(?:,\s*including\s+(?:orders?\s+of\s+)?{_COUNT})?"
+    rf"|\b(?:regardless|irrespective)\s+of\s+whether\s+\w+\s+(?:purchases?|orders?|buys?)\s+{_COUNT}"
+    rf"|\b(?:for|at|across)\s+(?:all|any|every)\s+{_VOLUME}",
+    re.IGNORECASE,
+)
+_QUALIFIER = re.compile(
+    rf"\b(?:tiers?|tiered|MOQ|price\s+breaks?|minimum\s+orders?|{_VOLUME}|{_COUNT})\b"
+    r"|\b\d[\d,]*\s*\+|[<>≤≥]=?\s*\d"
+    r"|\b(?:orders?|purchases?|releases?)\s+(?:of|exceeding|over|above|below|under|between|at\s+least)\s+\d"
+    r"|\b(?:if|when|unless|provided|assuming|subject\s+to|contingent|condition(?:al|ed)?|upon|once"
+    r"|valid\s+(?:from|through|to|for)|on\s+(?:receipt|acceptance|delivery|execution|signature)"
+    r"|only\s+(?:for|when|on|with)|effective|starting|beginning|until|as\s+of|before|after"
+    r"|approval|approved|consent|notice|(?:on|from)\s+(?:\d+|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?"
+    r"|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?))\b",
+    re.IGNORECASE,
+)
+_PRICE_LINK = re.compile(
+    r"\b(?:prices?|priced|pricing|rates?|eligible|applies|applicable)\b"
+    r"|^\s*(?:provided|if|subject\s+to|effective|for\s+orders?|only\s+after)\b",
     re.IGNORECASE,
 )
 _TABLE_LINE = re.compile(r"\||\t|\S\s{3,}\S")
@@ -78,8 +109,62 @@ def looks_like_price_table(line: str) -> bool:
     return bool(MONEY_RE.search(line)) and bool(_TABLE_LINE.search(line.strip()))
 
 
+def _amount_per_unit(text: str) -> bool:
+    return any(_PER_UNIT.search(text[m.end() : m.end() + 40]) for m in _AMOUNT.finditer(text))
+
+
+def _conditional(context: str) -> bool:
+    # Work on a copy. Never normalize the citation or break a decimal or
+    # abbreviated unit at its period. Keep separate forecast and payment
+    # obligations from imposing a condition on an unrelated price.
+    # "2.1 Unit Prices" is a section heading, not a one-unit threshold.
+    context = re.sub(r"^(\[text box\] )*\d+(?:\.\d+)*\.?\s+(?=unit\s+prices?\b)", "", context, flags=re.IGNORECASE)
+    context = re.sub(r"\b(pcs?|ea|qty|No)\.(?=\s)", r"\1", context, flags=re.IGNORECASE)
+    boundaries = r"[.!?](?:\s+|$)|;|\band\s+(?=\w+\s+(?:shall|must|will)\b)"
+    for phrase in re.split(boundaries, context, flags=re.IGNORECASE):
+        phrase = re.split(r",\s*(?:formerly|previously)\s+(?=USD|US\$|\$)", phrase, maxsplit=1, flags=re.IGNORECASE)[0]
+        if re.match(r"\s*(?:the\s+)?(?:former|previous|superseded)\s+(?:volume\s+)?(?:price|rate)\b", phrase, re.IGNORECASE):
+            continue
+        if not (_PRICE_LINK.search(phrase) or _amount_per_unit(phrase)):
+            continue
+        if _QUALIFIER.search(_INDEPENDENT.sub("", _AMOUNT.sub("AMOUNT", phrase))):
+            return True
+    return False
+
+
+def conditional_price_lines(text: str, warnings: list[str], section: str) -> set[int]:
+    """Include wrapped qualifiers on either side, bounded by the section and neighboring prices."""
+
+    lines = text.split("\n")
+    indexes = [
+        i for i, line in enumerate(lines)
+        if _AMOUNT.search(line) and (_PRICE_WORDS.search(line) or _amount_per_unit(line))
+    ]
+    withheld = set()
+    for pos, index in enumerate(indexes):
+        start = indexes[pos - 1] + 1 if pos else 0
+        stop = indexes[pos + 1] if pos + 1 < len(indexes) else len(lines)
+        # A completed qualification of the preceding price is not a prefix
+        # to this one. Still keep wrapped "For orders of ...," prefixes.
+        if pos:
+            for i in range(index - 1, start - 1, -1):
+                if lines[i].rstrip().endswith("."):
+                    start = i + 1
+                    break
+        if _conditional(" ".join(lines[start:stop])):
+            withheld.add(index)
+    if withheld:
+        message = (
+            f"Section {section} contains conditional or tiered pricing. Review the cited clause before "
+            "applying the affected rate. No unconditional unit price was taken from that language."
+        )
+        if message not in warnings:
+            warnings.append(message)
+    return withheld
+
+
 def read_prices(line: str, warnings: list[str], section: str) -> list[PriceReading]:
-    if looks_like_price_table(line):
+    if looks_like_price_table(line) or conditional_price_lines(line, warnings, section):
         return []
     found: list[PriceReading] = []
     previous_end = 0
@@ -105,12 +190,6 @@ def read_prices(line: str, warnings: list[str], section: str) -> list[PriceReadi
         if later and not MONEY_RE.search(after[: later.end() + 12]):
             continue
         candidates.append((match, per_unit))
-    if len(candidates) > 1 and _TIERED.search(line):
-        warnings.append(
-            f"Section {section} states more than one price on a line that reads like volume or tiered pricing. "
-            "Tiered prices are not read yet, so no unit price was taken from that line."
-        )
-        return []
     for match, per_unit in candidates:
         amount = match.group("amount").replace(",", "")
         written = match.group("cur")

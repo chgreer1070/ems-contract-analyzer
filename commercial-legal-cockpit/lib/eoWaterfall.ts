@@ -1,3 +1,6 @@
+import { validateDisputedEoAmount } from "./economics";
+import { reconcileInventory, type InventoryReconciliation } from "./inventoryReconciliation";
+
 // Derives an E&O inventory waterfall from a matter's existing persisted records.
 // No figure is estimated here: an amount is either read or computed from a
 // persisted economics run, or it is reported as not determinable from sources.
@@ -157,6 +160,20 @@ function findClauseRef(families: string[], terms: EoTermRecord[], findings: EoFi
 /** Thrown when a specifically requested economics run is not an eligible run of this matter. */
 export class EoRunNotFoundError extends Error {}
 
+function consistentInventory(inputs: Record<string, unknown>, total: number | null, residual: number | null) {
+  const evidence = record(inputs.inventoryReconciliation) as Partial<InventoryReconciliation>;
+  if (typeof evidence.grossStock !== "number" || typeof evidence.grossNcnr !== "number") return false;
+  const check = reconcileInventory(evidence.grossStock, evidence.grossNcnr, evidence.ledger);
+  if (!check.ok || !check.evidence || check.inventoryOnHand !== inputs.inventoryOnHand ||
+      check.ncnrExposure !== inputs.ncnrExposure ||
+      Object.entries(check.evidence).some(([k,v]) => evidence[k as keyof InventoryReconciliation] !== v)) return false;
+  const cut = finiteNumber(inputs.forecastReductionPct);
+  const cover = finiteNumber(inputs.terminationCoveragePct);
+  return cut !== null && cover !== null && cut >= 0 && cut <= 100 && cover >= 0 && cover <= 100 &&
+    total === (check.inventoryOnHand + check.ncnrExposure) * (cut / 100) &&
+    residual === total * (1 - cover / 100);
+}
+
 export function deriveEoWaterfall(
   sources: { economicsRuns: EoEconomicsRunRecord[]; terms?: EoTermRecord[]; findings?: EoFindingRecord[]; agreementVersions?: EoVersionRecord[] },
   options: { runId?: string | null } = {}
@@ -189,6 +206,15 @@ export function deriveEoWaterfall(
     total = finiteNumber(outputs.strandedInventoryExposure);
     unrecovered = finiteNumber(outputs.terminationExposure);
     const coveragePct = finiteNumber(inputs.terminationCoveragePct);
+    if ((total !== null && total < 0) ||
+        (unrecovered !== null && (total === null || unrecovered < 0 || unrecovered > total)) ||
+        (outputs.terminationExposure != null && unrecovered === null) ||
+        (inputs.inventoryReconciliation !== undefined && !consistentInventory(inputs, total, unrecovered))) {
+      warnings.push("Inconsistent stored E&O amounts or inventory evidence. Reconcile and rerun before use.");
+      total = unrecovered = null;
+    } else if (total !== null && total > 0 && inputs.inventoryReconciliation === undefined) {
+      warnings.push("No inventory ledger on this run. Overlap and prior recoveries are unverified. Treat totals as a scenario only.");
+    }
     if (total !== null && unrecovered !== null) customerLiable = Math.max(0, total - unrecovered);
     else if (total !== null && coveragePct !== null) customerLiable = total * Math.min(100, Math.max(0, coveragePct)) / 100;
     if (total !== null && customerLiable !== null && unrecovered === null) unrecovered = Math.max(0, total - customerLiable);
@@ -210,7 +236,7 @@ export function deriveEoWaterfall(
     if (raw !== undefined && raw !== null && !(typeof raw === "string" && raw.trim() === "")) {
       const value = finiteNumber(raw);
       if (value === null || value < 0) warnings.push("The recorded disputed E&O amount is not a valid non-negative number and was not used.");
-      else if (unrecovered !== null && value > unrecovered + 0.005) warnings.push("The recorded disputed E&O amount exceeds the unrecovered exposure and was not used.");
+      else if (unrecovered !== null && !validateDisputedEoAmount(value, unrecovered, 1e15).ok) warnings.push("The recorded disputed E&O amount exceeds the uncovered amount or has invalid precision and was not used.");
       else if (unrecovered === null) warnings.push("A disputed E&O amount is recorded, but the unrecovered exposure is not determinable, so it was not used.");
       else disputed = value;
     }
@@ -220,7 +246,7 @@ export function deriveEoWaterfall(
 
   const steps: EoStep[] = [
     { id: "total", label: "Total E&O", kind: "total", amount: total, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES.total, terms, findings),
-      explanation: total === null ? "Requires a persisted economics run with inventory, NCNR and forecast-reduction inputs." : "Stranded inventory exposure from the economics run: inventory on hand plus NCNR commitments, multiplied by the forecast-reduction scenario." },
+      explanation: total === null ? "Requires a persisted economics run with inventory, NCNR and forecast-reduction inputs." : "Stranded inventory exposure from the economics run: inventory on hand plus incremental NCNR commitments, multiplied by the forecast-reduction scenario." },
     { id: "customer-liable", label: "Customer liable", kind: "reduction", amount: customerLiable, clauseRef: findClauseRef(EO_CLAUSE_FAMILIES["customer-liable"], terms, findings),
       explanation: customerLiable === null ? "Requires a persisted termination recovery coverage input." : "Portion of total E&O recoverable from the customer at the termination recovery coverage recorded in the economics run." },
     { id: "disputed", label: "Disputed", kind: "reduction", amount: disputed, clauseRef: disputed === null ? null : findClauseRef(EO_CLAUSE_FAMILIES.disputed, terms, findings),
