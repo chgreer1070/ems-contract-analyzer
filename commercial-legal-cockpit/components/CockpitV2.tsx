@@ -1,7 +1,7 @@
 "use client";
 
 import { upload } from "@vercel/blob/client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import EoWaterfallPanel from "@/components/EoWaterfallPanel";
 
 type View = "overview" | "matters" | "intake" | "documents" | "risk" | "economics" | "approvals" | "governance";
@@ -82,11 +82,97 @@ function RiskAnalyzer({findings,demo}:{findings:Finding[];demo:boolean}){
 const disputedEoPayload=(raw:string)=>{const t=raw.trim();if(!t)return {};const n=Number(t);return {disputedEoAmount:Number.isFinite(n)?n:t};};
 const emptyEconomicsInputs={annualRevenue:0,grossMarginPct:0,paymentDays:0,baselinePaymentDays:0,carryingCostPct:0,inventoryOnHand:0,ncnrExposure:0,forecastReductionPct:0,warrantyRatePct:0,terminationCoveragePct:0,liabilityCap:0,modeledClaim:0};
 function Economics({matters,selectedMatter,onMatterChange,onSaved,onPreview}:{matters:Matter[];selectedMatter:string;onMatterChange:(id:string)=>void;onSaved?:(runId:string)=>void;onPreview?:()=>void}){
- const [inputs,setInputs]=useState(()=>({...emptyEconomicsInputs}));const [result,setResult]=useState<EconomicsResult|null>(null);const [formulaVersion,setFormulaVersion]=useState("");const [status,setStatus]=useState("");const [busy,setBusy]=useState(false);const [versions,setVersions]=useState<AgreementVersionSummary[]>([]);const [agreementVersionId,setAgreementVersionId]=useState("");const [inputsConfirmed,setInputsConfirmed]=useState(false);const [disputedEo,setDisputedEo]=useState("");const [disputedResult,setDisputedResult]=useState<number|null>(null);const update=(k:keyof typeof inputs,v:string)=>{setInputs(p=>({...p,[k]:Number(v)}));setInputsConfirmed(false);setResult(null);setFormulaVersion("");};
- useEffect(()=>{let active=true;setVersions([]);setAgreementVersionId("");setInputs({...emptyEconomicsInputs});setDisputedEo("");setDisputedResult(null);setInputsConfirmed(false);setResult(null);setFormulaVersion("");setStatus("");if(!selectedMatter)return()=>{active=false;};const load=async()=>{try{const r=await fetch(`/api/matters/${encodeURIComponent(selectedMatter)}/versions`,{cache:"no-store"});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||"Agreement versions could not be loaded.");if(!active)return;const available=(j.versions||[]).filter((v:AgreementVersionSummary)=>v.status==="WORKING"||v.status==="APPROVED");setVersions(available);if(!available.length)setStatus("Create a WORKING agreement version before saving economics.");}catch(err){if(active)setStatus(err instanceof Error?err.message:"Agreement versions could not be loaded.");}};void load();return()=>{active=false;};},[selectedMatter]);
- const calculate=useCallback(async(persist:boolean)=>{if(persist&&(!selectedMatter||!agreementVersionId)){setStatus("Select a persistent matter and a WORKING or APPROVED agreement version before saving this scenario.");return;}if(persist&&!inputsConfirmed){setStatus("Confirm that every input was reviewed for the selected matter and agreement version before saving.");return;}setBusy(true);setStatus("");try{const r=await fetch("/api/economics",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...inputs,...disputedEoPayload(disputedEo),persist,...(persist?{matterId:selectedMatter,agreementVersionId}:{})})});const j=await r.json();if(!r.ok)throw new Error(j.error||"Economics calculation failed.");if(persist&&j.persisted!==true)throw new Error("The server calculated the scenario but did not confirm that it was saved.");setResult(j.result);setDisputedResult(typeof j.disputedEoAmount==="number"?j.disputedEoAmount:null);setFormulaVersion(j.formulaVersion||"");const selectedVersion=versions.find(v=>v.id===agreementVersionId);setStatus(persist?`Scenario saved to v${selectedVersion?.version_number||"?"} as UNREVIEWED evidence.`:"Preview recalculated. This scenario was not saved.");if(persist&&typeof j.runId==="string")onSaved?.(j.runId);else if(!persist)onPreview?.();}catch(err){setStatus(err instanceof Error?err.message:"Economics calculation failed.");}finally{setBusy(false)}},[agreementVersionId,disputedEo,inputs,inputsConfirmed,onPreview,onSaved,selectedMatter,versions]);
+ const [inputs,setInputs]=useState(()=>({...emptyEconomicsInputs}));
+ const [result,setResult]=useState<EconomicsResult|null>(null);
+ const [formulaVersion,setFormulaVersion]=useState("");
+ const [status,setStatus]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [versions,setVersions]=useState<AgreementVersionSummary[]>([]);
+ const [agreementVersionId,setAgreementVersionId]=useState("");
+ const [inputsConfirmed,setInputsConfirmed]=useState(false);
+ const [disputedEo,setDisputedEo]=useState("");
+ const [disputedResult,setDisputedResult]=useState<number|null>(null);
+ const [inventoryLedger,setInventoryLedger]=useState("");
+ const [summary,setSummary]=useState<{overlap:number;recovered:number;net:number}|null>(null);
+ const needsLedger=inputs.inventoryOnHand!==0||inputs.ncnrExposure!==0;
+ const missingLedger=needsLedger&&!inventoryLedger.trim();
+ const usd=new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"});
+ const request=useRef(0);
+ const invalidate=useCallback(()=>{
+   request.current++;
+   setBusy(false);setInputsConfirmed(false);setResult(null);setSummary(null);
+   setFormulaVersion("");setStatus("");setDisputedResult(null);
+ },[]);
+ const reset=useCallback(()=>{
+   invalidate();setInputs({...emptyEconomicsInputs});setDisputedEo("");setInventoryLedger("");
+ },[invalidate]);
+ const update=(k:keyof typeof inputs,v:string)=>{
+   const next={...inputs,[k]:Number(v)};
+   if(!next.inventoryOnHand&&!next.ncnrExposure)setInventoryLedger("");
+   setInputs(next);invalidate();
+ };
+ useEffect(()=>{
+   let active=true;
+   setVersions([]);setAgreementVersionId("");reset();
+   const load=async()=>{
+     try{
+       const r=await fetch(`/api/matters/${encodeURIComponent(selectedMatter)}/versions`,{cache:"no-store"});
+       const j=await r.json().catch(()=>({}));
+       if(!r.ok)throw new Error(j.error||"Agreement versions could not be loaded.");
+       if(!active)return;
+       const available=(j.versions||[]).filter((v:AgreementVersionSummary)=>v.status==="WORKING"||v.status==="APPROVED");
+       setVersions(available);
+       if(!available.length)setStatus("Create a WORKING agreement version before saving economics.");
+     }catch(err){if(active)setStatus(err instanceof Error?err.message:"Agreement versions could not be loaded.");}
+   };
+   if(selectedMatter)void load();
+   return()=>{active=false;request.current++;};
+ },[selectedMatter,reset]);
+ const calculate=async(persist:boolean)=>{
+   if(missingLedger){setStatus("Provide the inventory ledger before calculating.");return;}
+   if(persist&&(!selectedMatter||!agreementVersionId)){setStatus("Select a persistent matter and a WORKING or APPROVED agreement version before saving this scenario.");return;}
+   if(persist&&!inputsConfirmed){setStatus("Confirm that every input was reviewed for the selected matter and agreement version before saving.");return;}
+   const id=++request.current;
+   setBusy(true);setStatus("");setResult(null);setSummary(null);
+   try{
+     const r=await fetch("/api/economics",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+       ...inputs,...disputedEoPayload(disputedEo),...(needsLedger?{inventoryLedger}:{}),
+       persist,...(persist?{matterId:selectedMatter,agreementVersionId}:{})
+     })});
+     const j=await r.json();
+     if(id!==request.current)return;
+     if(!r.ok)throw new Error(j.error||"Economics calculation failed.");
+     if(persist&&j.persisted!==true)throw new Error("The server calculated the scenario but did not confirm that it was saved.");
+     if(needsLedger&&![j.inventorySummary?.overlap,j.inventorySummary?.recovered,j.inventorySummary?.net].every(Number.isFinite)){
+       throw new Error("Missing inventory reconciliation. Review the run before relying on any amount.");
+     }
+     setSummary(j.inventorySummary??null);setResult(j.result);
+     setDisputedResult(typeof j.disputedEoAmount==="number"?j.disputedEoAmount:null);
+     setFormulaVersion(j.formulaVersion||"");
+     const selectedVersion=versions.find(v=>v.id===agreementVersionId);
+     setStatus(persist?`Scenario saved to v${selectedVersion?.version_number||"?"} as UNREVIEWED evidence.`:"Preview recalculated. This scenario was not saved.");
+     if(persist&&typeof j.runId==="string")onSaved?.(j.runId);
+     else if(!persist)onPreview?.();
+   }catch(err){if(id===request.current)setStatus(err instanceof Error?err.message:"Economics calculation failed.");}
+   finally{if(id===request.current)setBusy(false);}
+ };
  const fields:[keyof typeof inputs,string,string][]=[["annualRevenue","Annual revenue","$"],["grossMarginPct","Gross margin","%"],["paymentDays","Customer payment days","days"],["baselinePaymentDays","Baseline payment days","days"],["carryingCostPct","Carrying cost","%"],["inventoryOnHand","Inventory on hand","$"],["ncnrExposure","NCNR commitments","$"],["forecastReductionPct","Forecast reduction","%"],["warrantyRatePct","Warranty reserve rate","%"],["terminationCoveragePct","Termination recovery coverage","%"],["liabilityCap","Liability cap","$"],["modeledClaim","Modeled claim","$"]];
- return <div className="economics-layout"><section className="panel"><div className="page-title"><div><div className="eyebrow">DETERMINISTIC MODEL</div><h1>Contract economics simulator</h1><p>Contract facts and business assumptions remain visible and separate; software performs the arithmetic.</p></div><MatterPicker matters={matters} selected={selectedMatter} onChange={onMatterChange}/></div><div className="notice"><strong>Enter matter-specific inputs.</strong> The form starts at zero and resets whenever the selected matter changes. Calculations are never saved automatically.</div>{selectedMatter&&<label>Agreement version<select value={agreementVersionId} onChange={e=>{setAgreementVersionId(e.target.value);setInputsConfirmed(false)}}><option value="">Select WORKING or APPROVED version</option>{versions.map(v=><option key={v.id} value={v.id}>v{v.version_number} · {v.label} · {v.status}</option>)}</select></label>}<div className="input-grid">{fields.map(([k,l,u])=><label key={k}>{l}<div className="input-with-unit"><input type="number" value={inputs[k]} onChange={e=>update(k,e.target.value)}/><span>{u}</span></div></label>)}</div><div className="input-grid optional-grid"><label className="optional-input">Disputed E&amp;O amount <em className="optional-tag">(optional)</em><div className="input-with-unit"><input type="number" inputMode="decimal" min={0} placeholder="Leave blank if not determinable" value={disputedEo} onChange={e=>{setDisputedEo(e.target.value);setInputsConfirmed(false);setResult(null);setFormulaVersion("");}} aria-describedby="disputed-eo-hint"/><span>$</span></div><small id="disputed-eo-hint">Enter only an amount stated in a source record, such as a customer dispute notice. Leave blank when not determinable. It must not exceed the unrecovered E&amp;O (termination exposure) and does not change the other modeled outputs.</small></label></div>{selectedMatter&&agreementVersionId&&<label className="checkbox-row full"><input type="checkbox" checked={inputsConfirmed} onChange={e=>setInputsConfirmed(e.target.checked)}/><span><strong>I verified every input for this matter and agreement version.</strong><small>Saving creates UNREVIEWED evidence; an authorized reviewer must still validate it.</small></span></label>}<div className="action-row"><button className="secondary" disabled={busy} onClick={()=>void calculate(false)}>{busy?"Calculating…":"Recalculate preview"}</button><button className="primary" disabled={busy||!selectedMatter||!agreementVersionId||!inputsConfirmed} onClick={()=>void calculate(true)}>{busy?"Saving…":"Save version-scoped scenario"}</button></div>{status&&<div className="notice">{status}</div>}</section><section className="panel results-panel"><div className="eyebrow">MODELED CONSEQUENCES</div><h2>Current scenario</h2>{result&&<><div className="result-total"><span>Total modeled burden</span><strong>{money(result.totalModeledBurden,true)}</strong><small>{result.burdenAsPctOfGrossProfit.toFixed(1)}% of modeled gross profit</small></div><div className="result-list"><div><span>Incremental receivable</span><b>{money(result.incrementalReceivable,true)}</b></div><div><span>Annual working-capital cost</span><b>{money(result.workingCapitalCost,true)}</b></div><div><span>Stranded inventory</span><b>{money(result.strandedInventoryExposure,true)}</b></div><div><span>Termination exposure</span><b>{money(result.terminationExposure,true)}</b></div><div><span>Disputed E&amp;O (recorded)</span><b>{disputedResult===null?"Not determinable from sources":money(disputedResult,true)}</b></div><div><span>Warranty reserve</span><b>{money(result.warrantyReserve,true)}</b></div><div><span>Liability cap gap</span><b>{money(result.liabilityCapGap,true)}</b></div></div><div className="formula-note"><strong>Formula version:</strong> {formulaVersion||"not calculated"}<br/><strong>Visible logic:</strong> payment-day delta × revenue drives receivable; carrying-cost rate drives financing burden; inventory + NCNR × forecast reduction drives stranded inventory; unrecovered portion drives termination exposure.</div></>}</section></div>
+ return <div className="economics-layout"><section className="panel"><div className="page-title"><div><div className="eyebrow">DETERMINISTIC MODEL</div><h1>Contract economics simulator</h1><p>Contract facts and business assumptions remain visible and separate; software performs the arithmetic.</p></div><MatterPicker matters={matters} selected={selectedMatter} onChange={onMatterChange}/></div><div className="notice"><strong>Enter matter-specific inputs.</strong> Changing matters or switching agreement versions clears these inputs. Calculations are never saved automatically.</div>{selectedMatter&&<label>Agreement version<select disabled={busy} value={agreementVersionId} onChange={e=>{if(agreementVersionId)reset();else invalidate();setAgreementVersionId(e.target.value);}}><option value="">Select WORKING or APPROVED version</option>{versions.map(v=><option key={v.id} value={v.id}>v{v.version_number} · {v.label} · {v.status}</option>)}</select></label>}<div className="input-grid">{fields.map(([k,l,u])=><label key={k}>{l}<div className="input-with-unit"><input disabled={busy} type="number" value={inputs[k]} onChange={e=>update(k,e.target.value)}/><span>{u}</span></div></label>)}</div>
+ {needsLedger&&<div className="notice">
+   <label htmlFor="inventory-ledger"><strong>Inventory ledger (required)</strong></label>
+   <p id="inventory-ledger-help">Paste one line per item and source. Use ID, stock or ncnr, gross USD amount, open or recovered. Omit headers, currency symbols and thousands separators. Totals must match the two inputs above.</p>
+   <textarea disabled={busy} required id="inventory-ledger" rows={5} spellCheck={false} style={{width:"100%",fontFamily:"monospace"}}
+     aria-describedby="inventory-ledger-help inventory-ledger-rules" placeholder={"LOT-A,stock,40000,open\nLOT-A,ncnr,40000,open"}
+     value={inventoryLedger} onChange={e=>{setInventoryLedger(e.target.value);invalidate();}}/>
+   <small id="inventory-ledger-rules">Use the same ID across both sources for the same inventory. Matching amounts and status count once. Split partial overlaps into separate IDs. Recovered items are excluded. IDs ignore case and allow up to 80 letters, digits or . _ : -</small>
+ </div>}
+ <div className="input-grid optional-grid"><label className="optional-input">Disputed E&amp;O amount <em className="optional-tag">(optional)</em><div className="input-with-unit"><input disabled={busy} type="number" inputMode="decimal" min={0} placeholder="Leave blank if not determinable" value={disputedEo} onChange={e=>{setDisputedEo(e.target.value);invalidate();}} aria-describedby="disputed-eo-hint"/><span>$</span></div><small id="disputed-eo-hint">Enter only an amount stated in a source record, such as a customer dispute notice. Leave blank when not determinable. It must not exceed the unrecovered E&amp;O (termination exposure) and does not change the other modeled outputs.</small></label></div>{selectedMatter&&agreementVersionId&&<label className="checkbox-row full"><input type="checkbox" checked={inputsConfirmed} onChange={e=>setInputsConfirmed(e.target.checked)}/><span><strong>I verified every input for this matter and agreement version.</strong><small>Saving creates UNREVIEWED evidence; an authorized reviewer must still validate it.</small></span></label>}<div className="action-row"><button className="secondary" disabled={busy||missingLedger} onClick={()=>void calculate(false)}>{busy?"Calculating…":"Recalculate preview"}</button><button className="primary" disabled={busy||missingLedger||!selectedMatter||!agreementVersionId||!inputsConfirmed} onClick={()=>void calculate(true)}>{busy?"Saving…":"Save version-scoped scenario"}</button></div>{status&&<div className="notice">{status}</div>}</section><section className="panel results-panel"><div className="eyebrow">MODELED CONSEQUENCES</div><h2>Current scenario</h2>{result&&<><div className="result-total"><span>Total modeled burden</span><strong>{money(result.totalModeledBurden,true)}</strong><small>{result.burdenAsPctOfGrossProfit.toFixed(1)}% of modeled gross profit</small></div><div className="result-list"><div><span>Incremental receivable</span><b>{money(result.incrementalReceivable,true)}</b></div><div><span>Annual working-capital cost</span><b>{money(result.workingCapitalCost,true)}</b></div>
+ {summary&&<>
+   <div><span>Overlap removed</span><b>{usd.format(summary.overlap)}</b></div>
+   <div><span>Prior recoveries removed</span><b>{usd.format(summary.recovered)}</b></div>
+   <div><span>Net inventory before forecast reduction</span><b>{usd.format(summary.net)}</b></div>
+ </>}
+ <div><span>Stranded inventory</span><b>{money(result.strandedInventoryExposure,true)}</b></div><div><span>Termination exposure</span><b>{money(result.terminationExposure,true)}</b></div><div><span>Disputed E&amp;O (recorded)</span><b>{disputedResult===null?"Not determinable from sources":money(disputedResult,true)}</b></div><div><span>Warranty reserve</span><b>{money(result.warrantyReserve,true)}</b></div><div><span>Liability cap gap</span><b>{money(result.liabilityCapGap,true)}</b></div></div><div className="formula-note"><strong>Formula version:</strong> {formulaVersion||"not calculated"}<br/><strong>Visible logic:</strong> payment-day delta × revenue drives receivable; carrying-cost rate drives financing burden; net inventory × forecast reduction drives stranded inventory; unrecovered portion drives termination exposure.</div></>}</section></div>
 }
 
 const demoDecisions=[["Helios Systems","Liability cap","$28M modeled claim vs. $15M cap","GC / CFO","ESCALATE"],["Apex Mobility","E&O recovery","$9.6M stranded inventory scenario","BU President / Finance","NEGOTIATE"],["Northstar Home","Net 90 terms","$3.1M annual carrying-cost burden","Finance","NEGOTIATE"]];

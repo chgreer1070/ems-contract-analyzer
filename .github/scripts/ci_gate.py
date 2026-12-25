@@ -20,6 +20,7 @@ from typing import Mapping, Sequence
 
 REQUIRED_CHECKS: tuple[str, ...] = (
     "Cockpit validation",
+    "ContractTwin formal verification",
     "Reading service tests",
     "Dockerfile builds",
     "Sample agreement page",
@@ -219,6 +220,10 @@ def annotate_events(
 
 
 def poll_until_decided() -> int:
+    formal = os.environ.get("LOCAL_FORMAL_RESULT", "")
+    if formal != "success":
+        print(f"Formal verification did not succeed: {formal or 'missing'}")
+        return 1
     cockpit = os.environ.get("LOCAL_COCKPIT_RESULT", "")
     if cockpit != "success":
         print(f"Cockpit validation did not succeed: {cockpit or 'missing'}")
@@ -330,6 +335,16 @@ def run_self_test() -> int:
     foreign = _success_runs()
     foreign.append(_run(REQUIRED_CHECKS[0], "completed", "failure", 500, app="other-app"))
     cases.append(("a non-Actions check does not override the Actions job", foreign, PASS))
+
+    for label, outcome, expected in [
+        ("missing", None, PENDING), ("skipped", "skipped", FAIL),
+        ("cancelled", "cancelled", FAIL), ("failure", "failure", FAIL),
+    ]:
+        name = "ContractTwin formal verification"
+        runs = [r for r in _success_runs() if r["name"] != name]
+        if outcome:
+            runs.append(_run(name, "completed", outcome, 111))
+        cases.append((f"formal verification {label}", runs, expected))
 
     problems = 0
     for label, runs, expected in cases:

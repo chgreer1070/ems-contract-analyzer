@@ -108,3 +108,16 @@ def test_looking_at_a_sample_does_not_change_the_reading(tmp_path, monkeypatch) 
     assert looked[0]["actor"].startswith("key:")
     assert "test-key" not in looked[0]["actor"]
     assert looked[0]["detail"] == "A person looked at this sample. This is not an approval."
+
+
+def test_reanalysis_after_notice_and_price_fix_preserves_legacy_reading(tmp_path, monkeypatch) -> None:
+    store = SqliteReadingRepository(str(tmp_path / "versions.sqlite"))
+    request = AnalysisRequest("Base", BASE, [])
+    with monkeypatch.context() as old:
+        old.setattr(pipeline, "ENGINE_VERSION", "contracttwin-core-0.2.1")
+        prior = store.save(analyze(request), "same-contract")
+    current = store.save(analyze(request), "same-contract")
+    assert current.version == 2
+    assert current.analysis_id != prior.analysis_id
+    assert store.get(prior.analysis_id) == prior
+    assert store.save(analyze(request), "same-contract") == current
