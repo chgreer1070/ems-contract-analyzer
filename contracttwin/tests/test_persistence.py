@@ -48,9 +48,9 @@ def test_versions_survive_reopening_the_database(tmp_path, monkeypatch) -> None:
 def test_engine_version_changes_the_stored_identity(monkeypatch) -> None:
     request = AnalysisRequest(base_name="Base", base_text=BASE, amendments=[])
     current = analyze(request).analysis_id
-    monkeypatch.setattr(pipeline, "ENGINE_VERSION", "contracttwin-core-0.2.0")
-    previous = analyze(request).analysis_id
-    assert current != previous
+    for earlier in ("contracttwin-core-0.2.0", "contracttwin-core-0.2.1"):
+        monkeypatch.setattr(pipeline, "ENGINE_VERSION", earlier)
+        assert current != analyze(request).analysis_id
 
 
 def test_audit_log_records_the_key_fingerprint_and_rejects_changes(tmp_path, monkeypatch) -> None:

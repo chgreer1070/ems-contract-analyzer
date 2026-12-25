@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import re
 
-from contracttwin.precedence import Ledger, SectionVersion
+from contracttwin.models import Citation
+from contracttwin.precedence import Ledger, SectionVersion, line_sources
 from contracttwin.pricing import conditional_price_lines, looks_like_price_table, read_prices
 from contracttwin.quote_check import Candidate
 from contracttwin.segment import match_heading
-from contracttwin.terms import term_candidates
+from contracttwin.terms import period_anchor, term_candidates
 from contracttwin.textutil import (
     MIN_QUOTE_CHARS,
     AmbiguousAmendmentDate,
@@ -475,6 +476,14 @@ def _days(line: str, version: SectionVersion, warnings: list[str]) -> list[Candi
             party = _NOTICE_PARTY.search(prefix)
             if party:
                 attributes["notice_party"] = party[1].casefold()
+        if key == "notice_days":
+            attributes.update(period_anchor(line, match))
+        if key == "notice_days_before_anniversary" and not historical:
+            # A version can inherit an unchanged line from a different document.
+            # Its lifetime belongs to the section, not to the first citation.
+            attributes["notice_version"] = version.document_id
+            if version.superseded_by_document_id:
+                attributes["notice_superseded_by"] = version.superseded_by_document_id
         if key == "notice_business_days":
             # Only bind a date immediately following this count and its trigger.
             # Never borrow the next date from a second sentence or another obligation.
@@ -777,14 +786,17 @@ def _lines(text: str) -> list[str]:
     return [line for line in text.split("\n") if line.strip()]
 
 
-def cross_references(version: SectionVersion) -> list[tuple[str, str]]:
-    """Return (target section, quote line) pairs from one operative section."""
-
-    found: list[tuple[str, str]] = []
-    for line in _lines(version.text):
+def cross_references(version: SectionVersion) -> list[tuple[str, str, list[Citation]]]:
+    """Find targets in the conformed text and keep the verbatim sources of that exact line."""
+    found = []
+    for index, line in enumerate(version.text.split("\n")):
         for match in CROSS_RE.finditer(line):
             target = match.group(1)
             if target == version.number:
                 continue
-            found.append((target, line))
+            citations = []
+            for source in line_sources(version, index, line):
+                doc, name, section, quote = _source_citation(source)
+                citations.append(Citation(document_id=doc, document_name=name, section=section, quote=quote))
+            found.append((target, line, citations))
     return found

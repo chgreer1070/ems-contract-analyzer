@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ENGINE_VERSION = "contracttwin-core-0.2.2"
+ENGINE_VERSION = "contracttwin-core-0.2.3"
 
 DISCLAIMER = (
     "This is a source-grounded reading aid, not a legal conclusion, not a financial "
@@ -159,6 +159,8 @@ class CrossReference(BaseModel):
     operative: bool
     document_id: str
     citation: Citation
+    # Preserve the singular primary citation for earlier clients and stored readings.
+    citations: list[Citation] = Field(default_factory=list)
 
 
 class CalendarEntry(BaseModel):
