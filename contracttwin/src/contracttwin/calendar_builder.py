@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
+from contracttwin.extract_rules import independent_notice_period
 from contracttwin.models import CalendarEntry, Fact
 from contracttwin.quote_check import Candidate, review_candidates
 from contracttwin.textutil import parse_iso_date, stable_id
@@ -28,9 +29,7 @@ def build_calendar(
     term_end = _one(facts, "date_role", "term_end")
     amendments = [fact for fact in facts if fact.attributes.get("date_role") == "amendment_effective" and fact.operative]
     business_day = _business_day_rule(facts)
-    price_notice = _one_attr(facts, "notice_days_before_anniversary")
-    eo_notice = _one_attr(facts, "notice_business_days")
-    typed = _validated_typed_quarter_end(typed_quarter_end)
+    typed = _typed_notice_dates(facts, typed_quarter_end, warnings)
 
     for fact in [effective, term_end, *amendments]:
         if fact is None:
@@ -38,30 +37,32 @@ def build_calendar(
         iso = str(fact.attributes.get("date"))
         entries.append(_from_fact(fact, iso, "The date is stated in the cited text."))
 
-    if price_notice and effective and term_end:
-        entries.extend(_anniversaries(price_notice, effective, term_end, derived, documents, warnings))
-    elif price_notice:
-        entries.append(
-            _undated(
-                price_notice,
-                "The price-notice rule is stated, but the calendar date cannot be determined because the effective date or the term end is missing.",
+    # A section number or duration alone does not identify an obligation.
+    handled = []
+    for notice in facts:
+        attrs = notice.attributes
+        if not notice.operative or not any(k in attrs for k in (
+            "notice_business_days", "notice_days_before_anniversary",
+            "notice_days_after_anniversary", "notice_days_unresolved_anniversary",
+        )):
+            continue
+        handled.append(notice)
+        if attrs.get("conflicting") or "notice_days_unresolved_anniversary" in attrs:
+            entries.append(_undated(notice, "The notice date cannot be determined. Review the trigger and period."))
+        elif "notice_business_days" in attrs:
+            entries.extend(_business_day_notice(notice, business_day, derived, documents, warnings, typed.get(notice.id)))
+        elif effective and term_end:
+            entries.extend(_anniversaries(notice, effective, term_end, derived, documents, warnings))
+        else:
+            entries.append(
+                _undated(
+                    notice,
+                    "The price-notice rule is stated, but the calendar date cannot be determined because the effective date or the term end is missing.",
+                )
             )
-        )
 
-    if eo_notice:
-        entries.extend(
-            _business_day_notice(
-                eo_notice,
-                business_day,
-                derived,
-                documents,
-                warnings,
-                typed_quarter_end=typed,
-            )
-        )
-
-    for notice, days, kind in _period_notices(facts, [price_notice, eo_notice]):
-        entries.extend(_period_notice(notice, days, kind, term_end, derived, documents, warnings))
+    for notice, days, kind, scope in _period_notices(facts, handled):
+        entries.extend(_period_notice(notice, days, kind, scope, term_end, derived, documents, warnings))
 
     extra_facts, rejected = review_candidates(derived, documents)
     for item in rejected:
@@ -69,10 +70,41 @@ def build_calendar(
     return entries, extra_facts, warnings
 
 
-def _validated_typed_quarter_end(value: str | None) -> str | None:
-    if value is None or value == "":
-        return None
-    return parse_iso_date(value).isoformat()
+def _typed_notice_dates(facts: list[Fact], value: str | None, warnings: list[str]) -> dict[str, str]:
+    """Bind a user assumption only to unresolved quarterly inventory rules."""
+    if not value:
+        return {}
+    if parse_iso_date(value).isoformat() != value or value[5:] not in {"03-31", "06-30", "09-30", "12-31"}:
+        raise ValueError("Use a calendar quarter-end as YYYY-MM-DD.")
+    notices = [
+        f for f in facts if f.operative and "notice_business_days" in f.attributes
+        and f.attributes.get("notice_topic") == "excess_and_obsolete"
+    ]
+    named = [f for f in notices if f.attributes.get("anchor_date")]
+
+    def same_rule(rule: Fact, example: Fact) -> bool:
+        # The contract may state its example in a second sentence, using
+        # "that notice" without repeating the party or the quarter-end label.
+        a, b = rule.attributes, example.attributes
+        return (
+            rule.section == example.section
+            and any(x.document_id == y.document_id for x in rule.citations for y in example.citations)
+            and all(a.get(k) == b.get(k) for k in ("notice_business_days", "anchor_relation"))
+            and (not a.get("notice_party") or not b.get("notice_party") or a["notice_party"] == b["notice_party"])
+        )
+
+    eligible = {
+        f.id: value for f in notices
+        if f.attributes.get("quarter_input_eligible") and not f.attributes.get("conflicting")
+        and not any(same_rule(f, example) for example in named)
+    }
+    if not eligible:
+        reason = (
+            f"the contract text already names the quarter-end {named[0].attributes['anchor_date']}"
+            if named else "no unambiguous undated quarterly E&O notice was found"
+        )
+        warnings.append(f"The typed quarter-end {value} was not used because {reason}.")
+    return eligible
 
 
 def _anniversaries(
@@ -85,10 +117,11 @@ def _anniversaries(
 ) -> list[CalendarEntry]:
     start = parse_iso_date(str(effective.attributes["date"]))
     end = parse_iso_date(str(term_end.attributes["date"]))
-    days = int(notice.attributes["notice_days_before_anniversary"])
+    direction = "after" if "notice_days_after_anniversary" in notice.attributes else "before"
+    days = int(notice.attributes[f"notice_days_{direction}_anniversary"])
     entries: list[CalendarEntry] = []
     year = start.year + 1
-    while year <= start.year + 40:
+    while year <= min(start.year + 40, end.year):
         anniversary, assumed = _anniversary(start, year)
         if anniversary > end:
             break
@@ -115,9 +148,14 @@ def _anniversaries(
                 warnings.append("A February 29 anniversary could not be cited, so that year was skipped.")
                 year += 1
                 continue
-            derived.append(assumption)
+            if not any(item.kind == "assumption" and item.statement == assumption.statement for item in derived):
+                derived.append(assumption)
             assumption_id = accepted[0].id
-        notice_date = anniversary - timedelta(days=days)
+        try:
+            notice_date = anniversary + timedelta(days=days if direction == "after" else -days)
+        except OverflowError:
+            entries.append(_undated(notice, "Anniversary notice is outside the supported date range."))
+            break
         inference = _inference_candidate(
             statement=f"The anniversary of the effective date in {year} is {anniversary.isoformat()}.",
             notice=notice,
@@ -129,7 +167,7 @@ def _anniversaries(
         notice_inference = _inference_candidate(
             statement=(
                 f"Price-adjustment notice for the {anniversary.isoformat()} anniversary is due "
-                f"{notice_date.isoformat()}, which is {days} days before that anniversary."
+                f"{notice_date.isoformat()}, which is {days} days {direction} that anniversary."
             ),
             notice=notice,
             extra=[effective, term_end],
@@ -139,7 +177,7 @@ def _anniversaries(
         derived.append(notice_inference)
         entries.append(
             CalendarEntry(
-                id=stable_id("calendar", anniversary.isoformat(), "anniversary"),
+                id=stable_id("calendar", notice.id, anniversary.isoformat(), "anniversary"),
                 kind="inference",
                 domain="pricing",
                 description=inference.statement,
@@ -152,14 +190,14 @@ def _anniversaries(
         )
         entries.append(
             CalendarEntry(
-                id=stable_id("calendar", notice_date.isoformat(), "price-notice"),
+                id=stable_id("calendar", notice.id, notice_date.isoformat(), "price-notice"),
                 kind="inference",
                 domain="notice",
                 description=notice_inference.statement,
                 date=notice_date.isoformat(),
                 operative=True,
                 citations=_quotes(notice, effective, term_end),
-                basis=f"The cited clause requires notice {days} days before each anniversary. These are calendar days, not business days.",
+                basis=f"The cited clause requires notice {days} days {direction} each anniversary. These are calendar days, not business days.",
                 depends_on=notice_inference.depends_on,
             )
         )
@@ -176,17 +214,24 @@ def _business_day_notice(
     typed_quarter_end: str | None = None,
 ) -> list[CalendarEntry]:
     days = int(notice.attributes["notice_business_days"])
-    text_anchor = notice.attributes.get("anchor_date")
-    text_anchor = text_anchor if isinstance(text_anchor, str) else None
+    anchor = notice.attributes.get("anchor_date")
     about_inventory = notice.attributes.get("notice_topic") == "excess_and_obsolete"
+    relation = notice.attributes.get("anchor_relation")
+    if relation not in ("business_days_before", "business_days_after"):
+        return [_undated(notice, f"Notice period is {days} business days. The direction cannot be determined.")]
+    direction = "before" if relation == "business_days_before" else "after"
+    quarter = notice.attributes.get("quarter_notice") is True
+    label = "Excess-and-obsolete notice" if about_inventory else "Notice"
+    target = "the end of the calendar quarter" if quarter else "the stated trigger"
     recurring = (
-        f"Excess-and-obsolete notice is due {days} business days after the end of the calendar quarter. "
-        "A date for any quarter the text does not name cannot be determined."
-        if about_inventory
-        else f"Notice is due {days} business days after the stated anchor. A date the text does not name cannot be determined."
+        f"{label} is due {days} business days {direction} {target}. "
+        "A date for any trigger the text does not name cannot be determined."
     )
-    entries = [
-        CalendarEntry(
+    # A dated example following a recurring clause is not a second recurring rule.
+    entries: list[CalendarEntry] = []
+    use_typed = not isinstance(anchor, str) and typed_quarter_end is not None
+    if not isinstance(anchor, str):
+        entries.append(CalendarEntry(
             id=stable_id("calendar", notice.id, "recurring-notice"),
             kind="fact",
             domain="excess_and_obsolete" if about_inventory else "notice",
@@ -194,71 +239,58 @@ def _business_day_notice(
             date=None,
             operative=notice.operative,
             citations=list(notice.citations),
-            basis="The clause states the rule. It does not list every quarter-end.",
+            basis=("The clause states the rule. It does not list every quarter-end."
+                   if quarter else "The cited clause states a business-day notice rule."),
             depends_on=[notice.id],
-        )
-    ]
-    # A contract-named quarter-end always wins. Never override it with a typed date.
-    if text_anchor and typed_quarter_end:
-        warnings.append(
-            f"The typed quarter-end {typed_quarter_end} was not used because the contract text "
-            f"already names the quarter-end {text_anchor}."
-        )
-    use_typed = text_anchor is None and typed_quarter_end is not None
-    anchor = text_anchor if text_anchor is not None else typed_quarter_end
-    if anchor is None:
-        return entries
-    if business_day is None or business_day.attributes.get("business_day_weekends_excluded") is not True:
-        missing_meaning = (
-            f"The text names {anchor} and {days} business days, but the business-day meaning is missing, so the notice date cannot be determined."
-            if not use_typed
-            else (
-                f"A typed quarter-end {anchor} was provided with {days} business days, but the business-day meaning is missing, "
-                "so the notice date cannot be determined."
+        ))
+        if typed_quarter_end is None:
+            return entries
+        anchor = typed_quarter_end
+    if business_day is None or business_day.attributes.get("business_day_weekends_excluded") is None:
+        source = "The typed quarter-end is" if use_typed else "The text names"
+        entries.append(
+            _undated(
+                notice,
+                f"{source} {anchor} and the period is {days} business days, but the business-day meaning is missing or ambiguous, so the notice date cannot be determined.",
             )
         )
-        entries.append(_undated(notice, missing_meaning))
         return entries
     if business_day.attributes.get("business_day_holidays_excluded") is True:
         entries.append(
             _undated(
                 notice,
-                f"The text excludes holidays but does not list them, so the notice date after {anchor} cannot be determined.",
+                f"The text excludes holidays but does not list them, so the notice date {direction} {anchor} cannot be determined.",
             )
         )
         return entries
-    counted = _add_business_days(parse_iso_date(anchor), days)
-    if about_inventory:
-        counted_statement = (
-            f"Excess-and-obsolete notice for the quarter ending {anchor} is due {counted.isoformat()}, "
-            f"which is {days} business days after that date."
-        )
-    else:
-        counted_statement = (
-            f"Notice is due {counted.isoformat()}, which is {days} business days after {anchor}."
-        )
+    trigger = parse_iso_date(anchor)
+    try:
+        if business_day.attributes["business_day_weekends_excluded"]:
+            count = _subtract_business_days if direction == "before" else _add_business_days
+            counted = count(trigger, days)
+            basis = "Business days are the days the cited definition leaves in: Monday through Friday, with no holiday removed."
+        else:
+            counted = trigger + timedelta(days=days if direction == "after" else -days)
+            basis = "The cited definition includes Saturdays and Sundays. No holiday is removed."
+    except OverflowError:
+        entries.append(_undated(notice, "The notice falls outside the supported date range."))
+        return entries
+    subject = f"{label} for the quarter ending {anchor}" if quarter else label
+    counted_statement = (
+        f"{subject} is due {counted.isoformat()}, which is {days} business days {direction} {anchor}."
+    )
     if use_typed:
-        # Assumption only: do not invent a derived fact or write the typed date into fact text.
-        assert typed_quarter_end is not None
-        entries.append(
-            CalendarEntry(
-                id=stable_id("calendar", counted.isoformat(), "eo-notice-typed"),
-                kind="assumption",
-                domain="excess_and_obsolete" if about_inventory else "notice",
-                description=(
-                    f"{counted_statement} Your date, not from the contract. "
-                    f"Counted from the typed quarter-end {typed_quarter_end}."
-                ),
-                date=counted.isoformat(),
-                operative=True,
-                citations=_quotes(notice, business_day),
-                basis=(
-                    "Your date, not from the contract. "
-                    "Business days are the days the cited definition leaves in: Monday through Friday, with no holiday removed."
-                ),
-                depends_on=[notice.id, business_day.id],
-            )
-        )
+        entries.append(CalendarEntry(
+            id=stable_id("calendar", notice.id, anchor, counted.isoformat(), "eo-notice-typed"),
+            kind="assumption",
+            domain="excess_and_obsolete",
+            description=f"{counted_statement} Your date, not from the contract. Counted from the typed quarter-end {anchor}.",
+            date=counted.isoformat(),
+            operative=True,
+            citations=_quotes(notice, business_day),
+            basis=f"Your date, not from the contract. {basis}",
+            depends_on=[notice.id, business_day.id],
+        ))
         return entries
     inference = _inference_candidate(
         statement=counted_statement,
@@ -270,18 +302,18 @@ def _business_day_notice(
     accepted, rejected = review_candidates([inference], documents)
     if rejected or not accepted:
         warnings.append(rejected[0].reason if rejected else "The business-day notice could not be cited.")
-        return entries
+        return [_undated(notice, "The notice date cannot be determined because the required citation failed.")]
     derived.append(inference)
     entries.append(
         CalendarEntry(
-            id=stable_id("calendar", counted.isoformat(), "eo-notice"),
+            id=stable_id("calendar", notice.id, counted.isoformat(), "eo-notice"),
             kind="inference",
             domain="excess_and_obsolete" if about_inventory else "notice",
             description=inference.statement,
             date=counted.isoformat(),
             operative=True,
             citations=_quotes(notice, business_day),
-            basis="Business days are the days the cited definition leaves in: Monday through Friday, with no holiday removed.",
+            basis=basis,
             depends_on=[notice.id, business_day.id],
         )
     )
@@ -325,15 +357,23 @@ _BEFORE_TERM_END = re.compile(
 _RENEWS = re.compile(r"\brenew|then[-\s]current", re.IGNORECASE)
 
 
-def _period_notices(facts: list[Fact], handled: list[Fact | None]) -> list[tuple[Fact, int, str]]:
+def _period_notices(facts: list[Fact], handled: list[Fact | None]) -> list[tuple[Fact, int, str, str]]:
     seen: set[tuple[str, str]] = {
         (citation.document_id, citation.quote)
         for fact in handled
         if fact is not None
         for citation in fact.citations
     }
+    # A citation covers the whole source line. An ordinary day count extracted
+    # independently can share that line with a business-day or anniversary rule.
+    ordinary_periods = {
+        (citation.document_id, citation.quote, fact.attributes["notice_days"])
+        for fact in facts
+        if fact.operative and "notice_days" in fact.attributes and not fact.attributes.get("conflicting")
+        for citation in fact.citations
+    }
     seen_periods: set[tuple[str, str, int]] = set()
-    found: list[tuple[Fact, int, str]] = []
+    found: list[tuple[Fact, int, str, str]] = []
     for key, kind in _PERIOD_KEYS:
         for fact in facts:
             if not fact.operative or fact.attributes.get("conflicting") is True:
@@ -343,10 +383,14 @@ def _period_notices(facts: list[Fact], handled: list[Fact | None]) -> list[tuple
                 continue
             sources = {(citation.document_id, citation.quote) for citation in fact.citations}
             periods = {(document_id, quote, value) for document_id, quote in sources}
-            if sources & seen or periods & seen_periods:
+            if periods & seen_periods or (sources & seen and not periods & ordinary_periods):
+                continue
+            quote = " ".join(citation.quote for citation in fact.citations)
+            scope = independent_notice_period(quote, value) if sources & seen else quote
+            if scope is None:
                 continue
             seen_periods |= periods
-            found.append((fact, value, kind))
+            found.append((fact, value, kind, scope))
     return found
 
 
@@ -354,14 +398,14 @@ def _period_notice(
     notice: Fact,
     days: int,
     kind: str,
+    scope: str,
     term_end: Fact | None,
     derived: list[Candidate],
     documents: dict[str, tuple[str, str]],
     warnings: list[str],
 ) -> list[CalendarEntry]:
     label = _PERIOD_LABELS[kind]
-    quote = " ".join(citation.quote for citation in notice.citations)
-    tied_to_term_end = _BEFORE_TERM_END.search(quote) is not None
+    tied_to_term_end = _BEFORE_TERM_END.search(scope) is not None
     if not tied_to_term_end:
         return [
             _undated(
@@ -407,11 +451,11 @@ def _period_notice(
         ]
     derived.append(inference)
     basis = f"Counted {days} calendar days back from the stated term end, as the cited clause requires."
-    if _RENEWS.search(quote):
+    if _RENEWS.search(scope):
         basis += " Only the stated term end is dated. A renewal term ends on a date the text does not state."
     return [
         CalendarEntry(
-            id=stable_id("calendar", due.isoformat(), f"{kind}-notice"),
+            id=stable_id("calendar", notice.id, due.isoformat(), f"{kind}-notice"),
             kind="inference",
             domain=notice.domain,
             description=statement,
@@ -441,6 +485,16 @@ def _add_business_days(anchor: date, days: int) -> date:
     return current
 
 
+def _subtract_business_days(anchor: date, days: int) -> date:
+    current = anchor
+    remaining = days
+    while remaining:
+        current -= timedelta(days=1)
+        if current.weekday() < 5:
+            remaining -= 1
+    return current
+
+
 def _inference_candidate(
     statement: str,
     notice: Fact,
@@ -462,10 +516,8 @@ def _inference_candidate(
         attributes=attributes,
         depends_on=[item for item in depends if item],
     )
-    for fact in extra:
-        citation = fact.citations[0]
-        if citation.quote == first.quote and citation.document_id == first.document_id:
-            continue
+    # Substitution notices can rest on an instruction and the original quoted language.
+    for citation in _quotes(notice, *extra)[1:]:
         candidate.extra_quotes.append((citation.document_id, citation.document_name, citation.section, citation.quote))
     return candidate
 
@@ -521,22 +573,15 @@ def _one(facts: list[Fact], key: str, value: str) -> Fact | None:
     return matches[0] if matches else None
 
 
-def _one_attr(facts: list[Fact], key: str) -> Fact | None:
-    matches = [
-        fact
-        for fact in facts
-        if fact.operative and key in fact.attributes and fact.attributes.get("conflicting") is not True
-    ]
-    values = {fact.attributes[key] for fact in matches}
-    if len(values) != 1:
-        return None
-    return matches[-1]
-
-
 def _business_day_rule(facts: list[Fact]) -> Fact | None:
     matches = [
         fact
         for fact in facts
-        if fact.operative and fact.domain == "definition" and fact.attributes.get("defined_term") == "Business Day"
+        if fact.operative and fact.domain == "definition"
+        and str(fact.attributes.get("defined_term")).casefold() == "business day"
     ]
-    return matches[-1] if matches else None
+    conventions = {
+        (fact.attributes.get("business_day_weekends_excluded"), fact.attributes.get("business_day_holidays_excluded"))
+        for fact in matches
+    }
+    return matches[-1] if len(conventions) == 1 else None

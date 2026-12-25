@@ -53,10 +53,35 @@ console.log('PASS unvalidated run warning');
 // 5. Missing or non-finite outputs are not invented; coverage input is used only when total exists.
 w = deriveEoWaterfall({ economicsRuns: [run({ outputs: { strandedInventoryExposure: 'n/a' } })] });
 assert.ok(w.steps.every(s => s.amount === null));
-w = deriveEoWaterfall({ economicsRuns: [run({ outputs: JSON.stringify({ strandedInventoryExposure: 1000000 }) })] });
+w = deriveEoWaterfall({ economicsRuns: [run({ inputs: { terminationCoveragePct: 60 }, outputs: JSON.stringify({ strandedInventoryExposure: 1000000 }) })] });
 near(byId(w, 'customer-liable').amount, 600000);
 near(byId(w, 'flex-risk').amount, 400000);
 console.log('PASS partial outputs handled without estimation');
+
+// No ledger was saved on legacy runs. Validate whichever formulas can be checked.
+const legacyInputs = { inventoryOnHand: 100000, ncnrExposure: 0, forecastReductionPct: 100, terminationCoveragePct: 0, disputedEoAmount: 0 };
+for (const [source, amounts] of [
+  [legacyInputs, { strandedInventoryExposure: 0, terminationExposure: 0 }],
+  [legacyInputs, { strandedInventoryExposure: 100000, terminationExposure: 0 }],
+  [legacyInputs, { strandedInventoryExposure: 50000 }],
+  [{ terminationCoveragePct: 0 }, { strandedInventoryExposure: 100000, terminationExposure: 0 }],
+  [{ ...legacyInputs, inventoryOnHand: 0 }, { strandedInventoryExposure: 1, terminationExposure: 1 }],
+  [{ terminationCoveragePct: 101 }, { strandedInventoryExposure: 100000 }],
+  [{ ...legacyInputs, forecastReductionPct: 'invalid' }, { strandedInventoryExposure: 100000 }]
+]) {
+  w = deriveEoWaterfall({ economicsRuns: [run({ inputs: source, outputs: amounts })] });
+  assert.ok(w.steps.every(s => s.amount === null));
+  assert.ok(w.warnings.some(x => /inconsistent/i.test(x)));
+}
+w = deriveEoWaterfall({ economicsRuns: [run({ inputs: legacyInputs, outputs: { strandedInventoryExposure: 100000 } })] });
+assert.deepEqual(w.steps.map(s => s.amount), [100000, 0, 0, 100000]);
+assert.ok(w.warnings.some(x => /no inventory ledger/i.test(x)));
+w = deriveEoWaterfall({ economicsRuns: [run({
+  inputs: { ...legacyInputs, terminationCoveragePct: 99.9, disputedEoAmount: 100 },
+  outputs: { strandedInventoryExposure: 100000, terminationExposure: 100 }
+})] });
+assert.deepEqual(w.steps.map(s => s.amount), [100000, 99900, 100, 0]);
+console.log('PASS contradictory ledgerless runs withheld, consistent partial runs retained');
 
 // 6. Clause references: validated term beats unreviewed term; rejected excluded; findings are a fallback.
 const terms = [
@@ -118,6 +143,7 @@ assert.deepEqual(validateDisputedEoAmount('  ', unrec, MAX), { ok: true, value: 
 assert.deepEqual(validateDisputedEoAmount(0, unrec, MAX), { ok: true, value: 0 });
 assert.deepEqual(validateDisputedEoAmount(900000, unrec, MAX), { ok: true, value: 900000 });
 assert.deepEqual(validateDisputedEoAmount(unrec, unrec, MAX), { ok: true, value: unrec });
+assert.equal(validateDisputedEoAmount(1000, 0, MAX, inputs).ok, false, 'an inconsistent basis must not authorize a larger dispute');
 for (const bad of ['900000', 'abc', Number.NaN, Infinity, -5, unrec + 1, 2e18, true, {}]) {
   assert.equal(validateDisputedEoAmount(bad, unrec, MAX).ok, false, `must reject ${String(bad)}`);
 }
