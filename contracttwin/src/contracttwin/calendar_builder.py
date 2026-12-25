@@ -602,6 +602,7 @@ def _period_notice(
     label = _PERIOD_LABELS[kind]
     # Citations include the old words and the amendment instruction. Only
     # the trigger extracted from the conformed clause can authorize a date.
+    # Do not re-scan the full citation chain: superseded wording can still match.
     if notice.attributes.get("ambiguous_term_end"):
         return [_undated(
             notice,
@@ -609,11 +610,7 @@ def _period_notice(
             basis="Review the competing triggers in the cited clause.",
             suffix="notice-period",
         )]
-    tied_to_term_end = (
-        notice.attributes.get("before_term_end") is True
-        or _BEFORE_TERM_END.search(scope) is not None
-    )
-    if not tied_to_term_end:
+    if notice.attributes.get("before_term_end") is not True:
         return [
             _undated(
                 notice,
