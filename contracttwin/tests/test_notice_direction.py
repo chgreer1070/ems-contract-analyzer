@@ -112,6 +112,38 @@ def test_weekend_inclusion_is_explicit_and_conflicting_definitions_block_countin
         assert held.calendar and all(e.date is None and "cannot be determined" in e.description for e in held.calendar)
 
 
+def test_independent_before_anniversary_notices_keep_section_and_party_deadlines() -> None:
+    """Codex P2 discussion_r5057686069: group histories by section and notice scope."""
+    text = """This Agreement is entered into as of January 15, 2024 (the "Effective Date").
+The initial term continues until January 15, 2027.
+
+1. Pricing
+
+1.3 Manufacturer Notice. Manufacturer shall give written notice sixty (60) days before each anniversary of the Effective Date.
+1.4 Customer Notice. Customer shall give written notice thirty (30) days before each anniversary of the Effective Date.
+"""
+    result = analyze(AnalysisRequest("Independent anniversaries", text, []))
+    notices = [
+        entry for entry in result.calendar
+        if entry.description.startswith("Price-adjustment notice")
+    ]
+    by_section = {
+        entry.citations[0].section: sorted(
+            e.date for e in notices if e.citations[0].section == entry.citations[0].section
+        )
+        for entry in notices
+    }
+    assert by_section["1.3"] == ["2024-11-16", "2025-11-16", "2026-11-16"]
+    assert by_section["1.4"] == ["2024-12-16", "2025-12-16", "2026-12-16"]
+    facts = {fact.id: fact for fact in result.facts}
+    assert {facts[entry.depends_on[2]].attributes["notice_party"] for entry in notices if "60 days" in entry.description} == {
+        "manufacturer"
+    }
+    assert {facts[entry.depends_on[2]].attributes["notice_party"] for entry in notices if "30 days" in entry.description} == {
+        "customer"
+    }
+
+
 def test_before_and_after_anniversary_keep_distinct_directions_and_citations() -> None:
     text = """This Agreement is entered into as of January 15, 2024 (the "Effective Date").
 The initial term continues until December 31, 2025.

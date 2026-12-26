@@ -33,7 +33,6 @@ def build_calendar(
     amendments = [fact for fact in facts if fact.attributes.get("date_role") == "amendment_effective" and fact.operative]
     business_day = _business_day_rule(facts)
     typed = _typed_notice_dates(facts, typed_quarter_end, warnings)
-    price_notice = _one_attr(facts, "notice_days_before_anniversary")
 
     for fact in [effective, term_end, *amendments]:
         if fact is None:
@@ -42,30 +41,33 @@ def build_calendar(
         entries.append(_from_fact(fact, iso, "The date is stated in the cited text."))
 
     handled: list[Fact | None] = []
-    history = _price_history(facts, price_notice)
-    if history and effective and term_end:
-        # Only the stated dates accepted for ordering amendments may delimit a version.
-        boundaries: dict[str, Fact] = {}
-        for amendment in amendments:
-            doc = amendment.citations[0].document_id
-            if (amendment_dates or {}).get(doc) == parse_iso_date(str(amendment.attributes["date"])):
-                boundaries.setdefault(doc, amendment)
-        windows = _notice_windows(history, boundaries)
-        if windows is None:
-            message = "The price-notice date cannot be determined because an amendment effective date could not be cited."
-            warnings.append(message)
-            entries.append(_undated(history[-1], message))
-        else:
-            entries.extend(_anniversaries(windows, effective, term_end, derived, documents, warnings))
-        handled.extend(history)
-    elif price_notice:
-        entries.append(
-            _undated(
-                price_notice,
-                "The price-notice rule is stated, but the calendar date cannot be determined because the effective date or the term end is missing.",
+    # Only the stated dates accepted for ordering amendments may delimit a version.
+    boundaries: dict[str, Fact] = {}
+    for amendment in amendments:
+        doc = amendment.citations[0].document_id
+        if (amendment_dates or {}).get(doc) == parse_iso_date(str(amendment.attributes["date"])):
+            boundaries.setdefault(doc, amendment)
+    for history in _anniversary_histories(facts):
+        current = next((rule for rule in reversed(history) if rule.operative), None)
+        if history and effective and term_end:
+            windows = _notice_windows(history, boundaries)
+            if windows is None:
+                message = "The price-notice date cannot be determined because an amendment effective date could not be cited."
+                warnings.append(message)
+                entries.append(_undated(history[-1], message))
+            else:
+                entries.extend(_anniversaries(windows, effective, term_end, derived, documents, warnings))
+            # Date historical anniversary deadlines without marking superseded
+            # quotations as handling a later ordinary replacement notice.
+            handled.extend(rule for rule in history if rule.operative)
+        elif current:
+            entries.append(
+                _undated(
+                    current,
+                    "The price-notice rule is stated, but the calendar date cannot be determined because the effective date or the term end is missing.",
+                )
             )
-        )
-        handled.append(price_notice)
+            handled.append(current)
 
     # A section number or duration alone does not identify an obligation.
     # Before-anniversary price history is handled above; keep PR46 direction and E&O fixes here.
@@ -140,19 +142,35 @@ def _typed_notice_dates(facts: list[Fact], value: str | None, warnings: list[str
     return eligible
 
 
-def _price_history(facts: list[Fact], current: Fact | None) -> list[Fact]:
-    """A replacement can retire a rule altogether. Keep its prior deadlines."""
+def _anniversary_histories(facts: list[Fact]) -> list[list[Fact]]:
+    """Group before-anniversary rules by section and notice party.
+
+    Independent obligations (different sections or parties) keep their own
+    histories. A replacement can retire a rule altogether; prior deadlines stay.
+    """
     rules = [
         fact for fact in facts
         if "notice_days_before_anniversary" in fact.attributes
+        and fact.attributes.get("conflicting") is not True
         and (fact.operative or "notice_superseded_by" in fact.attributes)
     ]
-    if current:
-        return [rule for rule in rules if rule.section == current.section]
-    # Never resolve competing current rules by picking a historical value.
-    if any(rule.operative for rule in rules) or len({rule.section for rule in rules}) != 1:
-        return []
-    return rules
+    by_scope: dict[tuple[str | None, str | None], list[Fact]] = {}
+    for rule in rules:
+        key = (rule.section, rule.attributes.get("notice_party"))
+        by_scope.setdefault(key, []).append(rule)
+
+    histories: list[list[Fact]] = []
+    for group in by_scope.values():
+        operative_values = {
+            rule.attributes["notice_days_before_anniversary"]
+            for rule in group
+            if rule.operative
+        }
+        # Never resolve competing current periods in one scope by picking one.
+        if len(operative_values) > 1:
+            continue
+        histories.append(group)
+    return histories
 
 
 @dataclass(frozen=True)
@@ -775,18 +793,6 @@ def _quotes(*facts: Fact):
 def _one(facts: list[Fact], key: str, value: str) -> Fact | None:
     matches = [fact for fact in facts if fact.operative and fact.attributes.get(key) == value]
     return matches[0] if matches else None
-
-
-def _one_attr(facts: list[Fact], key: str) -> Fact | None:
-    matches = [
-        fact
-        for fact in facts
-        if fact.operative and key in fact.attributes and fact.attributes.get("conflicting") is not True
-    ]
-    values = {fact.attributes[key] for fact in matches}
-    if len(values) != 1:
-        return None
-    return matches[-1]
 
 
 def _business_day_rule(facts: list[Fact]) -> Fact | None:

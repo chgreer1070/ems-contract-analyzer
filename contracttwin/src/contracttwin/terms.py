@@ -31,7 +31,7 @@ CAPPED_RE = re.compile(r"shall not exceed|not exceed|subject to the liability ca
 
 
 _BEFORE_TERM_END = re.compile(
-    r"\s*(?:['’]?\s*(?:prior\s+)?(?:written\s+)?notice\s+)?(?:before|prior\s+to)\s+"
+    r"\s*(?:['’]?\s*(?:(?:prior|advance)\s+)?(?:written\s+)?notice\s+)?(?:before|prior\s+to)\s+"
     r"(?:the\s+)?(?:scheduled\s+)?(?:expiration|expiry|end)\s+of\s+"
     r"(?:the\s+|this\s+)?(?:initial\s+|then[-\s]current\s+|current\s+)?(?:term|agreement)\b",
     re.IGNORECASE,
