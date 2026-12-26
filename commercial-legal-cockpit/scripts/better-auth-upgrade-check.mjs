@@ -15,12 +15,12 @@ const envExample = readFileSync(join(projectRoot, ".env.example"), "utf8");
 const cutoverScript = readFileSync(join(projectRoot, "scripts/microsoft-account-oid-cutover.mjs"), "utf8");
 const installedBetterAuth = require(join(projectRoot, "node_modules/better-auth/package.json"));
 
-const REQUIRED_BETTER_AUTH = "1.7.14";
+const REQUIRED_BETTER_AUTH = "1.7.32";
 
 assert.equal(
   packageManifest.dependencies["better-auth"],
   REQUIRED_BETTER_AUTH,
-  `package.json must pin better-auth ${REQUIRED_BETTER_AUTH} to clear GHSA-965c-763c-88jm and related 1.7 advisories`
+  `package.json must pin better-auth ${REQUIRED_BETTER_AUTH} to clear GHSA-965c-763c-88jm, GHSA-q747-mqgr-4gh7, and related 1.7 advisories`
 );
 assert.match(
   lockfile,
@@ -46,8 +46,9 @@ assert.match(opsRunbook, /microsoft-account-oid-cutover/, "operations runbook mu
 assert.match(opsRunbook, /common|organizations|consumers/, "operations runbook must forbid ambiguous Microsoft tenants");
 assert.match(opsRunbook, /issuer/i, "operations runbook must cover the Microsoft account-issuer change");
 
-assert.match(securityDoc, /better-auth[`*_\s]*1\.7\.14|Better Auth[`*_\s]*1\.7\.14/i, "security doc must record the patched Better Auth version");
+assert.match(securityDoc, /better-auth[`*_\s]*1\.7\.32|Better Auth[`*_\s]*1\.7\.32/i, "security doc must record the patched Better Auth version");
 assert.match(securityDoc, /GHSA-965c-763c-88jm/, "security doc must cite the cleared Better Auth advisory");
+assert.match(securityDoc, /GHSA-q747-mqgr-4gh7/, "security doc must cite the phone-number Better Auth advisory");
 assert.match(securityDoc, /oid/i, "security doc must describe the Microsoft oid account identifier");
 
 assert.match(envExample, /concrete Entra tenant GUID|tenant GUID/i, ".env.example must require a concrete Entra tenant GUID");

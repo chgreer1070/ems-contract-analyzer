@@ -53,7 +53,7 @@
   },
   "dependencies": {
     "@vercel/blob": "2.8.2",
-    "better-auth": "1.7.14",
+    "better-auth": "1.7.32",
     "mammoth": "1.13.0",
     "next": "16.4.6",
     "pg": "8.23.1",
