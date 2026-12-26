@@ -329,6 +329,14 @@ def test_ending_an_anniversary_rule_preserves_history_only() -> None:
     assert _price_dates(result) == ["2024-11-16"]
     assert not _operative(result, "notice_days_before_anniversary")
     assert not any("anniversary" in w for w in result.warnings)
+    # Historical anniversary deadlines stay; the replacement ordinary notice still
+    # needs its own undated calendar entry and must not be suppressed by old quotes.
+    (replacement,) = [
+        entry for entry in result.calendar
+        if entry.date is None and entry.domain == "notice" and "60 days" in entry.description
+    ]
+    assert "no calendar date can be determined" in replacement.description
+    assert _operative(result, "notice_days") == {60}
 
 
 def test_new_term_end_trigger_can_span_two_verbatim_sources() -> None:

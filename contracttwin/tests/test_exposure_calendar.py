@@ -251,6 +251,50 @@ def _entries_citing(result, words: str):
     return [entry for entry in result.calendar if any(words in citation.quote for citation in entry.citations)]
 
 
+def test_advance_written_notice_before_term_end_is_dated() -> None:
+    """Codex P2 discussion_r5057686077: recognize 'advance written notice' before term end."""
+    clause = (
+        "4.1 Non-Renewal. Either party may terminate this Agreement on "
+        "ninety (90) days' advance written notice before the expiration of the initial term."
+    )
+    result = _calendar_for(f"{_TERM_PREAMBLE}\n4. Termination\n\n{clause}\n")
+    entries = _entries_citing(result, "4.1 Non-Renewal")
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.date == "2026-10-16"
+    assert entry.domain == "termination"
+    assert "90 days before" in entry.description
+    source = next(fact for fact in result.facts if fact.attributes.get("termination_notice_days") == 90)
+    assert source.attributes.get("before_term_end") is True
+    # Superseded citation wording must not revive a term-end trigger on its own.
+    change = (
+        'Section 4.1 is amended by substituting "before the termination date" '
+        'for "before the expiration of the initial term".'
+    )
+    held = analyze(
+        AnalysisRequest(
+            base_name="Base",
+            base_text=f"{_TERM_PREAMBLE}\n4. Termination\n\n{clause}\n",
+            amendments=[
+                (
+                    "Change",
+                    (
+                        'AMENDMENT\n\nThis Amendment is entered into as of March 1, 2025 '
+                        f'(the "Amendment Effective Date").\n\n{change}\n'
+                    ),
+                    None,
+                )
+            ],
+        )
+    )
+    (undated,) = [e for e in held.calendar if e.domain == "termination"]
+    assert undated.date is None
+    assert "90 days" in undated.description
+    assert [c.quote for c in undated.citations] == [change, clause]
+    operative = next(f for f in held.facts if f.operative and f.attributes.get("termination_notice_days") == 90)
+    assert operative.attributes.get("before_term_end") is not True
+
+
 def test_termination_notice_tied_to_the_stated_term_end_is_dated() -> None:
     clause = (
         "4.1 Non-Renewal. Either party may terminate this Agreement by written notice at least "
