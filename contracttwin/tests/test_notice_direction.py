@@ -142,6 +142,39 @@ The initial term continues until January 15, 2027.
     assert {facts[entry.depends_on[2]].attributes["notice_party"] for entry in notices if "30 days" in entry.description} == {
         "customer"
     }
+    # Codex P2 discussion_r5062272472: unique IDs; shared anniversaries not duplicated.
+    assert len({entry.id for entry in result.calendar}) == len(result.calendar)
+    anniversary_dates = [
+        entry.date for entry in result.calendar
+        if entry.description.startswith("The anniversary of the effective date")
+    ]
+    assert anniversary_dates == sorted(set(anniversary_dates)) == ["2025-01-15", "2026-01-15", "2027-01-15"]
+
+
+def test_independent_same_period_before_anniversary_notices_keep_unique_ids() -> None:
+    """Codex P2 discussion_r5062272472: same lead time, different scopes, unique calendar IDs."""
+    text = """This Agreement is entered into as of January 15, 2024 (the "Effective Date").
+The initial term continues until January 15, 2027.
+
+1. Pricing
+
+1.3 Manufacturer Notice. Manufacturer shall give written notice sixty (60) days before each anniversary of the Effective Date.
+1.4 Customer Notice. Customer shall give written notice sixty (60) days before each anniversary of the Effective Date.
+"""
+    result = analyze(AnalysisRequest("Same-period independent anniversaries", text, []))
+    notices = [
+        entry for entry in result.calendar
+        if entry.description.startswith("Price-adjustment notice")
+    ]
+    assert len(notices) == 6
+    assert sorted({entry.date for entry in notices}) == ["2024-11-16", "2025-11-16", "2026-11-16"]
+    assert {entry.citations[0].section for entry in notices} == {"1.3", "1.4"}
+    assert len({entry.id for entry in result.calendar}) == len(result.calendar)
+    anniversary_dates = [
+        entry.date for entry in result.calendar
+        if entry.description.startswith("The anniversary of the effective date")
+    ]
+    assert anniversary_dates == ["2025-01-15", "2026-01-15", "2027-01-15"]
 
 
 def test_before_and_after_anniversary_keep_distinct_directions_and_citations() -> None:

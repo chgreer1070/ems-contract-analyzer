@@ -47,6 +47,8 @@ def build_calendar(
         doc = amendment.citations[0].document_id
         if (amendment_dates or {}).get(doc) == parse_iso_date(str(amendment.attributes["date"])):
             boundaries.setdefault(doc, amendment)
+    # Shared agreement anniversaries are emitted once; per-rule notice IDs stay distinct.
+    emitted_anniversaries: set[str] = set()
     for history in _anniversary_histories(facts):
         current = next((rule for rule in reversed(history) if rule.operative), None)
         if history and effective and term_end:
@@ -56,7 +58,11 @@ def build_calendar(
                 warnings.append(message)
                 entries.append(_undated(history[-1], message))
             else:
-                entries.extend(_anniversaries(windows, effective, term_end, derived, documents, warnings))
+                entries.extend(
+                    _anniversaries(
+                        windows, effective, term_end, derived, documents, warnings, emitted_anniversaries
+                    )
+                )
             # Date historical anniversary deadlines without marking superseded
             # quotations as handling a later ordinary replacement notice.
             handled.extend(rule for rule in history if rule.operative)
@@ -206,6 +212,7 @@ def _anniversaries(
     derived: list[Candidate],
     documents: dict[str, tuple[str, str]],
     warnings: list[str],
+    emitted_anniversaries: set[str] | None = None,
 ) -> list[CalendarEntry]:
     start = parse_iso_date(str(effective.attributes["date"]))
     end = parse_iso_date(str(term_end.attributes["date"]))
@@ -252,30 +259,37 @@ def _anniversaries(
             if not any(item.kind == "assumption" and item.statement == assumption.statement for item in derived):
                 derived.append(assumption)
             assumption_id = accepted[0].id
-        inference = _inference_candidate(
-            statement=f"The anniversary of the effective date in {year} is {anniversary.isoformat()}.",
-            notice=effective,
-            extra=[term_end],
-            attributes={"date": anniversary.isoformat(), "date_role": "anniversary"},
-            depends=[effective.id, term_end.id] + ([assumption_id] if assumption_id else []),
-        )
-        derived.append(inference)
-        entries.append(
-            CalendarEntry(
-                id=stable_id("calendar", anniversary.isoformat(), "anniversary"),
-                kind="inference",
-                domain="pricing",
-                description=inference.statement,
-                date=anniversary.isoformat(),
-                operative=True,
-                citations=_quotes(effective, term_end),
-                basis="Counted one year at a time from the stated effective date, through the stated term end.",
-                depends_on=inference.depends_on,
+        anniversary_iso = anniversary.isoformat()
+        # One shared anniversary entry per date keeps single-history IDs stable.
+        emit_anniversary = emitted_anniversaries is None or anniversary_iso not in emitted_anniversaries
+        anniversary_depends = [effective.id, term_end.id] + ([assumption_id] if assumption_id else [])
+        if emit_anniversary:
+            if emitted_anniversaries is not None:
+                emitted_anniversaries.add(anniversary_iso)
+            inference = _inference_candidate(
+                statement=f"The anniversary of the effective date in {year} is {anniversary_iso}.",
+                notice=effective,
+                extra=[term_end],
+                attributes={"date": anniversary_iso, "date_role": "anniversary"},
+                depends=anniversary_depends,
             )
-        )
+            derived.append(inference)
+            entries.append(
+                CalendarEntry(
+                    id=stable_id("calendar", anniversary_iso, "anniversary"),
+                    kind="inference",
+                    domain="pricing",
+                    description=inference.statement,
+                    date=anniversary_iso,
+                    operative=True,
+                    citations=_quotes(effective, term_end),
+                    basis="Counted one year at a time from the stated effective date, through the stated term end.",
+                    depends_on=inference.depends_on,
+                )
+            )
         if len(choices) != 1:
             message = (
-                f"The price-notice date for the {anniversary.isoformat()} anniversary cannot be determined. "
+                f"The price-notice date for the {anniversary_iso} anniversary cannot be determined. "
                 "Review the notice periods and their effective dates."
             )
             warnings.append(message)
@@ -284,7 +298,7 @@ def _anniversaries(
                 sources.extend([window.rule, *window.evidence])
             hold = _undated(windows[-1].rule, message, suffix=f"price-notice-{year}")
             hold.citations = _quotes(*sources)
-            hold.depends_on = list(dict.fromkeys([*inference.depends_on, *(f.id for f in sources)]))
+            hold.depends_on = list(dict.fromkeys([*anniversary_depends, *(f.id for f in sources)]))
             entries.append(hold)
             continue
         notice_date, selected = next(iter(choices.items()))
@@ -292,7 +306,7 @@ def _anniversaries(
         days = int(notice.attributes["notice_days_before_anniversary"])
         notice_inference = _inference_candidate(
             statement=(
-                f"Price-adjustment notice for the {anniversary.isoformat()} anniversary is due "
+                f"Price-adjustment notice for the {anniversary_iso} anniversary is due "
                 f"{notice_date.isoformat()}, which is {days} days before that anniversary."
             ),
             notice=notice,
@@ -305,7 +319,10 @@ def _anniversaries(
         derived.append(notice_inference)
         entries.append(
             CalendarEntry(
-                id=stable_id("calendar", anniversary.isoformat(), notice_date.isoformat(), "price-notice"),
+                # Rule identity keeps independent same-period notices from colliding.
+                id=stable_id(
+                    "calendar", notice.id, anniversary_iso, notice_date.isoformat(), "price-notice"
+                ),
                 kind="inference",
                 domain="notice",
                 description=notice_inference.statement,
