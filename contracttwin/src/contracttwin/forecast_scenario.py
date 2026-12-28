@@ -226,7 +226,62 @@ _NCNR_PURCHASE = re.compile(
     r"\bncnr\s+purchase\b",
     re.IGNORECASE,
 )
+_NCNR_PURCHASE_DEADLINE = re.compile(
+    r"\bpurchase\b.{0,100}\b(?:within|after|of)\b|"
+    r"\b(?:within|after)\b.{0,40}\b(?:cancellation|termination)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_FIRM_PERIOD_MENTION = re.compile(r"\bfirm\s+period\b", re.IGNORECASE)
 _STANDARD_MATERIALS = re.compile(r"\bstandard\s+materials?\b", re.IGNORECASE)
+
+# Strict Firm Period duration allowlist. Extracted ncnr_days alone is not enough:
+# a post-cancellation NCNR purchase deadline also carries that attribute and must
+# never bind as the forecast's firm / non-cancellable window.
+_DAYS_LITERAL = r"(?:[A-Za-z\-]+\s+\(\d+\)\s+days?|\d+\s+days?)"
+_SUPPORTED_FIRM_PERIOD_DEFINITION = re.compile(
+    rf'"\s*firm\s+period\s*"\s*means\b'
+    rf"(?:(?!\n\n)[\s\S]){{0,240}}?"
+    rf"\bfirst\b"
+    rf"(?:(?!\n\n)[\s\S]){{0,80}}?"
+    rf"{_DAYS_LITERAL}"
+    rf"(?:(?!\n\n)[\s\S]){{0,160}}?"
+    rf"\bforecast\b",
+    re.IGNORECASE,
+)
+_SUPPORTED_FIRM_PERIOD_OPERATIVE = re.compile(
+    rf"\bfirst\b"
+    rf"(?:(?!\n\n)[\s\S]){{0,80}}?"
+    rf"{_DAYS_LITERAL}"
+    rf"(?:(?!\n\n)[\s\S]){{0,120}}?"
+    rf"\b(?:each\s+)?(?:rolling\s+)?forecast\b"
+    rf"(?:(?!\n\n)[\s\S]){{0,160}}?"
+    rf"\b(?:non[\s-]?cancellable|non[\s-]?returnable|ncnr)\b",
+    re.IGNORECASE,
+)
+
+# Reduction % may only apply to the scenario forecast when unadorned or when the
+# denominator is an allowed current-forecast qualifier followed immediately by
+# clause punctuation or "without ...". Trailing modifiers and calculated/based/
+# measured-against phrases fail closed.
+_BASELINE_CONNECTIVE = re.compile(
+    r"^\s+(?:of|calculated\s+against|based\s+on|measured\s+against)\s+(?:the\s+)?",
+    re.IGNORECASE,
+)
+_SUPPORTED_REDUCTION_BASELINE = re.compile(
+    r"^(?:"
+    r"then[\s-]?current\s+rolling\s+forecast|"
+    r"then[\s-]?current\s+forecast|"
+    r"current\s+forecast|"
+    r"submitted\s+forecast|"
+    r"rolling\s+forecast|"
+    r"forecast"
+    r")\b",
+    re.IGNORECASE,
+)
+_BASELINE_TRAILER = re.compile(
+    r"^\s*(?:$|[.,;:]|without\b)",
+    re.IGNORECASE,
+)
 
 
 class ForecastScenarioCitation(BaseModel):
@@ -588,6 +643,20 @@ def _eligible_flexibility(
                 "so the reduction cannot be determined."
             )
             continue
+        if not _reduction_percent_uses_supported_baseline(quote, percent):
+            rejected_reason = (
+                "The cited reduction percentage is stated against a forecast baseline that is not "
+                "the current scenario forecast, so the reduction cannot be determined."
+            )
+            if sku is None:
+                named = {match.group(1) for match in _NAMED_PRODUCT.finditer(quote)}
+                if named:
+                    # Product-scoped unsupported baseline waits for the SKU-aware
+                    # pass so another product's wording cannot block existence.
+                    continue
+            # An applicable (or agreement-wide) grant whose denominator cannot be
+            # evaluated must withhold even if another grant would otherwise bind.
+            return None, rejected_reason
         eligible.append(fact)
 
     if not eligible:
@@ -700,7 +769,14 @@ def _eligible_firm_period(
 
     applicable: list[Fact] = []
     scoped_away = False
+    shape_rejected = False
+    unsupported_firm_statement = False
     for fact in candidates:
+        if analysis is not None and document_texts is not None:
+            by_id = texts_by_id or {}
+            quote = _firm_period_evaluation_text(fact, analysis, document_texts, by_id)
+        else:
+            quote = _primary_quote(fact) or fact.statement
         named = _firm_period_named_products(
             fact,
             analysis=analysis,
@@ -710,7 +786,31 @@ def _eligible_firm_period(
         if sku is not None and named and sku not in named:
             scoped_away = True
             continue
-        applicable.append(fact)
+        if _supported_firm_period_shape(quote):
+            applicable.append(fact)
+            continue
+        # Purchase deadlines share ncnr_days but are not Firm Period duration.
+        if _NCNR_PURCHASE.search(quote) or _NCNR_PURCHASE_DEADLINE.search(quote):
+            shape_rejected = True
+            continue
+        if _FIRM_PERIOD_MENTION.search(quote):
+            if sku is None and named:
+                # Product-scoped unsupported Firm Period waits for the SKU-aware
+                # pass so another product's wording cannot block existence.
+                continue
+            # Unsupported but applicable Firm Period wording must not be dropped
+            # in favor of a remaining supported shape.
+            unsupported_firm_statement = True
+            continue
+        shape_rejected = True
+
+    if unsupported_firm_statement:
+        return (
+            None,
+            None,
+            "An operative Firm Period statement is not in a supported clause shape, "
+            "so the reduction cannot be determined.",
+        )
 
     if sku is None:
         # Existence check: agreement-wide Firm Periods must agree. Product-scoped
@@ -735,8 +835,21 @@ def _eligible_firm_period(
                 )
             preferred = _prefer_firm_period(unscoped)
             return preferred, next(iter(values)), ""
-        preferred = _prefer_firm_period(applicable)
-        return preferred, int(preferred.attributes["ncnr_days"]), ""
+        if applicable:
+            preferred = _prefer_firm_period(applicable)
+            return preferred, int(preferred.attributes["ncnr_days"]), ""
+        if shape_rejected:
+            return (
+                None,
+                None,
+                "No operative Firm Period duration was found in a supported clause shape, "
+                "so the reduction cannot be determined.",
+            )
+        return (
+            None,
+            None,
+            "No operative Firm Period was found, so the reduction cannot be determined.",
+        )
 
     if not applicable:
         if scoped_away:
@@ -744,6 +857,13 @@ def _eligible_firm_period(
                 None,
                 None,
                 f"The operative Firm Period does not apply to product {sku}, "
+                "so the reduction cannot be determined.",
+            )
+        if shape_rejected:
+            return (
+                None,
+                None,
+                "No operative Firm Period duration was found in a supported clause shape, "
                 "so the reduction cannot be determined.",
             )
         return (
@@ -769,6 +889,14 @@ def _eligible_eo_clause(
     sku: str | None = None,
     flexibility_section: str | None = None,
 ):
+    """Bind E&O inventory dollars only on the supported liability clause shape.
+
+    Supported shape (all required): affirmative customer liability; unique materials
+    at actual cost; finished goods at contract price; trigger on forecast reduction
+    outside stated flexibility; no conditional / prerequisite connective; product
+    and cited flexibility-section scope when named.
+    """
+
     eo_sections = {
         section.section
         for section in analysis.operative_sections
@@ -1372,22 +1500,94 @@ def _percent_literal_value(match: re.Match[str]) -> str | None:
     return _normalize_percent_text(raw)
 
 
-def _bound_customer_reduction_percents(text: str) -> set[str]:
-    """Percents that syntactically quantify the customer's reduction/flexibility grant."""
-
-    bound: set[str] = set()
-    for pattern in (
+def _customer_reduction_percent_patterns() -> tuple[re.Pattern[str], ...]:
+    return (
         _CUSTOMER_REDUCTION_BOUND_PERCENT,
         _FLEXIBILITY_OF_PERCENT,
         _PERCENT_THEN_FLEXIBILITY,
         _PERCENT_THEN_REDUCTION,
         _REDUCTION_OF_PERCENT,
-    ):
+    )
+
+
+def _bound_customer_reduction_percents(text: str) -> set[str]:
+    """Percents that syntactically quantify the customer's reduction/flexibility grant."""
+
+    bound: set[str] = set()
+    for pattern in _customer_reduction_percent_patterns():
         for match in pattern.finditer(text):
             value = _percent_literal_value(match)
             if value is not None:
                 bound.add(value)
     return bound
+
+
+def _supported_firm_period_shape(text: str) -> bool:
+    """True only for explicitly supported Firm Period duration clause shapes."""
+
+    return bool(
+        _SUPPORTED_FIRM_PERIOD_DEFINITION.search(text)
+        or _SUPPORTED_FIRM_PERIOD_OPERATIVE.search(text)
+    )
+
+
+def _reduction_grant_sentence_tail(tail: str) -> str:
+    """Keep only the grant sentence after the bound percent.
+
+    Following sentences (for example a finished-goods valuation line) are not
+    part of the reduction percentage's baseline.
+    """
+
+    sentence_end = re.search(r"[.!?]\s+(?=[\"'A-Z])", tail)
+    if sentence_end is not None:
+        return tail[: sentence_end.start() + 1]
+    paragraph_end = re.search(r"\n\n", tail)
+    if paragraph_end is not None:
+        return tail[: paragraph_end.start()]
+    return tail
+
+
+def _supported_baseline_tail(tail: str) -> bool:
+    """True when a post-percent tail is unadorned or an allowed current-forecast baseline."""
+
+    grant_tail = _reduction_grant_sentence_tail(tail)
+    connective = _BASELINE_CONNECTIVE.match(grant_tail)
+    if connective is None:
+        # Unadorned grant. A later calculated/based/measured phrase still fails closed
+        # if it modifies this same grant sentence (not a following sentence).
+        later = re.search(
+            r"\b(?:calculated\s+against|based\s+on|measured\s+against)\b",
+            grant_tail,
+            re.IGNORECASE,
+        )
+        return later is None
+    body = grant_tail[connective.end() :].strip()
+    qualifier = _SUPPORTED_REDUCTION_BASELINE.match(body)
+    if qualifier is None:
+        return False
+    return bool(_BASELINE_TRAILER.match(body[qualifier.end() :]))
+
+
+def _reduction_percent_uses_supported_baseline(text: str, percent: str) -> bool:
+    """True when every binding of this percent uses the scenario forecast (or none).
+
+    Unadorned grants (`by up to 20%`) are supported. An `of` / `calculated against` /
+    `based on` / `measured against` denominator must name the forecast, current
+    forecast, submitted forecast, rolling forecast, then-current forecast, or
+    then-current rolling forecast, and that qualifier must be followed immediately
+    by clause punctuation or `without ...`. Extra trailing modifiers fail closed.
+    """
+
+    saw_binding = False
+    for pattern in _customer_reduction_percent_patterns():
+        for match in pattern.finditer(text):
+            value = _percent_literal_value(match)
+            if value != percent:
+                continue
+            saw_binding = True
+            if not _supported_baseline_tail(text[match.end() :]):
+                return False
+    return saw_binding
 
 
 def _cited_flexibility_sections(text: str) -> set[str]:
