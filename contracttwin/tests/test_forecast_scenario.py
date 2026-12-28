@@ -425,6 +425,120 @@ def test_ct05_ac7_price_scenario_still_works() -> None:
     assert price.amount_above_cap == "USD 2,480.00"
 
 
+UNAPPLIED_PRICE_AMENDMENT = (
+    'This Amendment No. 5 is entered into as of June 1, 2025 (the "Amendment Effective Date"), '
+    "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+    "A. Section 2.1 of the Agreement is amended by increasing the unit price for product NW-100 "
+    "to USD 20.00 per unit.\n\n"
+    "E. Except as amended above, the Agreement remains in full force.\n"
+)
+
+
+def test_ct05_unapplied_pricing_amendment_withholds_price_dollars() -> None:
+    result = run_forecast_scenario(
+        _with_amendment(UNAPPLIED_PRICE_AMENDMENT, "Amendment No. 5"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.allowed_reduction_units == "2000"
+    assert result.reduction_beyond_flexibility == "1000"
+    assert result.contract_unit_price is None
+    assert result.forecast_revenue_removed is None
+    assert result.revenue_beyond_flexibility is None
+    assert result.finished_goods_value is None
+    assert result.combined_eo_value is None
+    assert result.price_withheld_reason is not None
+    assert "was not applied" in result.price_withheld_reason
+    assert "forecast revenue removed cannot be determined" in result.price_withheld_reason
+    # Unique-material actual cost does not depend on the stale unit price.
+    assert result.unique_materials_value == "USD 4,500.00"
+
+
+def test_ct05_eo_within_flexibility_clause_does_not_value_inventory() -> None:
+    within = HARBORLINE_BASE.replace(
+        "forecast reduction outside the flexibility",
+        "forecast reduction within the flexibility",
+    )
+    result = run_forecast_scenario(
+        _base_only(within),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.eo_trigger_met is False
+    assert result.combined_eo_value is None
+    assert result.unique_materials_value is None
+    assert result.finished_goods_value is None
+    assert result.eo_withheld_reason is not None
+    assert "outside stated flexibility" in result.eo_withheld_reason
+
+
+def test_ct05_eo_prior_written_approval_is_conditional() -> None:
+    conditional = HARBORLINE_BASE.replace(
+        "when the Excess and Obsolete inventory results from a forecast reduction outside the flexibility in Section 3.3.",
+        "when the Excess and Obsolete inventory results from a forecast reduction outside the flexibility "
+        "in Section 3.3, subject to Manufacturer's prior written approval.",
+    )
+    result = run_forecast_scenario(
+        _base_only(conditional),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.eo_trigger_met is False
+    assert result.combined_eo_value is None
+    assert result.unique_materials_value is None
+    assert result.finished_goods_value is None
+    assert result.eo_withheld_reason is not None
+    assert "conditional" in result.eo_withheld_reason.lower()
+
+
+def test_ct05_product_scoped_flexibility_does_not_apply_to_other_sku() -> None:
+    scoped = HARBORLINE_BASE.replace(
+        "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%)",
+        "Customer may reduce the forecast for product NW-200 outside the Firm Period by up to twenty percent (20%)",
+    )
+    withheld = run_forecast_scenario(
+        _base_only(scoped),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert withheld.determination == "cannot_be_determined"
+    assert withheld.allowed_reduction_units is None
+    assert "does not apply to product NW-100" in (withheld.reason or "")
+
+    agreement_wide = run_forecast_scenario(
+        _base_only(),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert agreement_wide.determination == "supported"
+    assert agreement_wide.status == "Within stated flexibility"
+    assert agreement_wide.allowed_reduction_units == "2000"
+
+
 def test_ct05_zero_inventory_counts_as_supplied_for_combined() -> None:
     result = run_forecast_scenario(
         _with_amendment(HARBORLINE_AMENDMENT),

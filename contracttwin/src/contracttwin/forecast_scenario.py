@@ -16,11 +16,15 @@ from pydantic import BaseModel, ConfigDict
 from contracttwin.models import AgreementAnalysis, Citation, Fact
 from contracttwin.pipeline import AnalysisRequest, analyze
 from contracttwin.price_scenario import (
+    _NAMED_PRODUCT,
+    _NEXT_SECTION,
+    _WRAP_CONTINUATION,
     _citation as _price_citation,
     _clause_text,
     _eligible_unit_price,
     _format_revenue,
     _sku_appears_in_texts,
+    _unapplied_pricing_schedule_reason,
 )
 
 ASSUMPTION_HEADING = 'Assumption — "Your inputs, not from the contract"'
@@ -70,6 +74,25 @@ _FINISHED_GOODS = re.compile(r"\bfinished\s+goods?\b", re.IGNORECASE)
 _CONTRACT_PRICE = re.compile(r"\bcontract\s+price\b", re.IGNORECASE)
 _FORECAST_REDUCTION = re.compile(r"\bforecast\s+reduction\b", re.IGNORECASE)
 _FLEXIBILITY_REF = re.compile(r"\bflexibility\b", re.IGNORECASE)
+_EO_OUTSIDE_FLEXIBILITY = re.compile(
+    r"\bforecast\s+reduction\s+outside\s+the\s+(?:stated\s+)?flexibility\b|"
+    r"\boutside\s+the\s+(?:stated\s+)?flexibility\b",
+    re.IGNORECASE,
+)
+_EO_WITHIN_FLEXIBILITY = re.compile(
+    r"\bforecast\s+reduction\s+within\s+the\s+(?:stated\s+)?flexibility\b|"
+    r"\bwithin\s+the\s+(?:stated\s+)?flexibility\b",
+    re.IGNORECASE,
+)
+_CONDITIONAL_EO = re.compile(
+    r"\bunless\b|\bprovided\s+that\b|\bexcept\s+(?:when|if|that|as)\b|"
+    r"\bsubject\s+to\b|"
+    r"\bprior\s+written\s+approval\b|\bwritten\s+approval\b|"
+    r"\bif\s+(?:the\s+)?(?:manufacturer|customer)\s+agrees\b|"
+    r"\bwith\s+(?:the\s+)?(?:manufacturer|customer|buyer)\s+consent\b|"
+    r"\b(?:manufacturer|customer|buyer)\s+consent\b",
+    re.IGNORECASE,
+)
 _NCNR_PURCHASE = re.compile(
     r"\bshall\s+purchase\s+all\s+ncnr\s+materials\b|"
     r"\bpurchase\s+all\s+ncnr\s+materials\b|"
@@ -236,6 +259,13 @@ def evaluate_forecast_scenario(
     ):
         raise ValueError(f"Unknown product: {sku}.")
 
+    # A product-scoped flexibility clause must cover the selected product.
+    # Agreement-wide Harborline §3.3 names no product and still applies.
+    flex_fact, flex_reason = _eligible_flexibility(analysis, texts, sku=sku)
+    if flex_fact is None:
+        return base.model_copy(update={"reason": flex_reason})
+    flex_citation = _scenario_citation(flex_fact)
+
     flexibility = Decimal(str(flex_fact.attributes["flexibility_percent"]))
     allowed = forecast * (flexibility / Decimal("100"))
     within = min(reduction, allowed)
@@ -278,7 +308,7 @@ def evaluate_forecast_scenario(
         update["forecast_revenue_removed"] = _format_revenue(revenue_removed)
         update["revenue_beyond_flexibility"] = _format_revenue(beyond_revenue)
 
-    eo_section, eo_reason = _eligible_eo_clause(analysis)
+    eo_section, eo_reason = _eligible_eo_clause(analysis, texts)
     standard_section = _standard_materials_section(analysis)
     if standard_section is not None:
         update["standard_materials_note"] = STANDARD_MATERIALS_LABEL
@@ -346,6 +376,7 @@ def evaluate_forecast_scenario(
 def _eligible_flexibility(
     analysis: AgreementAnalysis,
     document_texts: list[str],
+    sku: str | None = None,
 ) -> tuple[Fact | None, str]:
     candidates = [
         fact
@@ -360,6 +391,7 @@ def _eligible_flexibility(
         )
 
     eligible: list[Fact] = []
+    scoped_away = False
     for fact in candidates:
         quote = _clause_text(fact, document_texts) or _primary_quote(fact)
         if not quote:
@@ -376,9 +408,20 @@ def _eligible_flexibility(
                 None,
                 "The stated forecast-reduction flexibility is conditional, so the reduction cannot be determined.",
             )
+        if sku is not None:
+            named = {match.group(1) for match in _NAMED_PRODUCT.finditer(quote)}
+            if named and sku not in named:
+                scoped_away = True
+                continue
         eligible.append(fact)
 
     if not eligible:
+        if scoped_away and sku is not None:
+            return (
+                None,
+                f"The stated forecast-reduction flexibility does not apply to product {sku}, "
+                "so the reduction cannot be determined.",
+            )
         return (
             None,
             "No operative downside forecast-reduction flexibility outside the Firm Period was found, "
@@ -424,12 +467,13 @@ def _eligible_firm_period(facts: list[Fact]) -> tuple[Fact | None, int | None, s
     return preferred, days, ""
 
 
-def _eligible_eo_clause(analysis: AgreementAnalysis):
+def _eligible_eo_clause(analysis: AgreementAnalysis, document_texts: list[str]):
     matches = []
+    rejected_reason: str | None = None
     for section in analysis.operative_sections:
         if not section.operative:
             continue
-        text = section.title or ""
+        text = _wrapped_section_text(section.title or "", document_texts)
         if not (
             _UNIQUE_MATERIALS.search(text)
             and _ACTUAL_COST.search(text)
@@ -439,13 +483,27 @@ def _eligible_eo_clause(analysis: AgreementAnalysis):
             and _FLEXIBILITY_REF.search(text)
         ):
             continue
+        if _EO_WITHIN_FLEXIBILITY.search(text) or not _EO_OUTSIDE_FLEXIBILITY.search(text):
+            rejected_reason = (
+                "The cited E&O clause does not trigger on a forecast reduction outside stated "
+                "flexibility, so E&O inventory value cannot be determined."
+            )
+            continue
+        if _CONDITIONAL_EO.search(text):
+            rejected_reason = (
+                "The cited E&O clause is conditional, so E&O inventory value cannot be determined."
+            )
+            continue
         matches.append(section)
     if not matches:
         return (
             None,
-            "No operative E&O clause matching unique materials at actual cost and finished goods "
-            "at the contract price for a forecast reduction outside stated flexibility was found, "
-            "so E&O inventory value cannot be determined.",
+            rejected_reason
+            or (
+                "No operative E&O clause matching unique materials at actual cost and finished goods "
+                "at the contract price for a forecast reduction outside stated flexibility was found, "
+                "so E&O inventory value cannot be determined."
+            ),
         )
     if len(matches) != 1:
         return (
@@ -454,6 +512,33 @@ def _eligible_eo_clause(analysis: AgreementAnalysis):
             "so E&O inventory value cannot be determined.",
         )
     return matches[0], ""
+
+
+def _wrapped_section_text(title: str, document_texts: list[str]) -> str:
+    """Return the section title plus wrapped continuation lines from the same clause."""
+
+    if not title:
+        return ""
+    for text in document_texts:
+        start = text.find(title)
+        if start < 0:
+            continue
+        extra: list[str] = []
+        for line in text[start + len(title) :].splitlines():
+            stripped = line.strip()
+            if not stripped:
+                if extra:
+                    break
+                continue
+            if _NEXT_SECTION.match(stripped):
+                break
+            if not extra and not stripped[:1].islower() and not _WRAP_CONTINUATION.match(stripped):
+                break
+            extra.append(stripped)
+        if extra:
+            return f"{title} {' '.join(extra)}"
+        return title
+    return title
 
 
 def _standard_materials_section(analysis: AgreementAnalysis):
@@ -526,6 +611,12 @@ def _try_unit_price(
     sku: str,
     document_texts: list[str],
 ) -> tuple[Fact | None, str]:
+    stale_price = _unapplied_pricing_schedule_reason(analysis.warnings)
+    if stale_price is not None:
+        return None, stale_price.replace(
+            "so the increase cannot be determined.",
+            "so forecast revenue removed cannot be determined.",
+        )
     try:
         fact, reason = _eligible_unit_price(analysis, sku, document_texts)
     except ValueError as exc:
