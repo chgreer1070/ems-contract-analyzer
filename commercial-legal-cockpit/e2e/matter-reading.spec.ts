@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { analyzeAgreementText } from "../lib/contracttwinCoreClient";
+import { analyzeAgreementText, runPriceScenario } from "../lib/contracttwinCoreClient";
 import {
   buildMatterReadingRequest,
   projectReadingCalendar,
@@ -720,4 +720,261 @@ test("CT-03 typed quarter-end counts Harborline base and refuses bad input", asy
   await page.getByTestId("read-deadlines").click();
   await expect(page.getByTestId("matter-reading-deadline").filter({ hasText: "2025-07-14" })).toContainText("Calculated inference");
   await expect(page.getByTestId("matter-reading-typed-quarter-end")).toHaveCount(0);
+});
+
+test("CT-04 price increase scenario shows Harborline within/exceeds caps and clears on input change", async ({ page }) => {
+  const serviceUrl = process.env.CONTRACTTWIN_CORE_URL ?? "http://127.0.0.1:8080";
+  const apiKey = process.env.CONTRACTTWIN_API_KEY ?? "e2e-reading-key";
+  const configDir = path.resolve(__dirname, "..");
+  const fixturesDir = path.resolve(configDir, "..", "contracttwin", "tests", "fixtures");
+  const artifactsDir = "/opt/cursor/artifacts";
+
+  const msaDocId = "00000000-0000-4000-8000-0000000000e1";
+  const amendDocId = "00000000-0000-4000-8000-0000000000e2";
+  const noCapDocId = "00000000-0000-4000-8000-0000000000e3";
+
+  const harborlineBase = readFileSync(path.join(fixturesDir, "harborline_msa.txt"), "utf8");
+  const harborlineAmendment = readFileSync(path.join(fixturesDir, "harborline_amendment_1.txt"), "utf8");
+  const noCapText = harborlineBase.replace(
+    "2.3 Adjustment Cap. Any annual price adjustment shall not exceed three percent (3%) of the prior unit price.\n\n",
+    "",
+  );
+
+  const texts: Record<string, string> = {
+    [msaDocId]: harborlineBase,
+    [amendDocId]: harborlineAmendment,
+    [noCapDocId]: noCapText,
+  };
+
+  const docs = [
+    [msaDocId, "harborline_msa.txt", "MSA"],
+    [amendDocId, "harborline_amendment_1.txt", "AMENDMENT"],
+    [noCapDocId, "harborline_msa_no_cap.txt", "MSA"],
+  ].map(([id, filename, document_type]) => ({
+    id,
+    filename,
+    document_type,
+    extraction_method: "PLAIN_TEXT",
+    extraction_status: "EXTRACTED",
+    integrity_status: "SERVER_VERIFIED",
+    security_scan_status: "CLEAN",
+    deletion_status: "ACTIVE",
+    source_status: "EXECUTED",
+  }));
+
+  const readingDocs: MatterReadingDocument[] = docs.map((doc) => ({
+    id: doc.id,
+    filename: doc.filename,
+    documentType: doc.document_type,
+    extractionMethod: doc.extraction_method,
+    extractionStatus: doc.extraction_status,
+    integrityStatus: doc.integrity_status,
+    securityScanStatus: doc.security_scan_status,
+    deletionStatus: doc.deletion_status,
+    sourceStatus: doc.source_status,
+  }));
+
+  await page.setViewportSize({ width: 1280, height: 1600 });
+  await page.route(`**/api/matters/${matterId}/documents`, (route) =>
+    route.fulfill({ json: { ok: true, mode: "database", documents: docs } }),
+  );
+  await page.route(`**/api/matters/${matterId}/reading/snapshots`, (route) =>
+    route.fulfill({
+      json: { ok: true, relianceRecord: false, approval: false, disclaimer: "Saved reading snapshot — not an approval.", snapshots: [] },
+    }),
+  );
+
+  const fulfillReading = async (route: { request: () => { postDataJSON: () => unknown }; fulfill: (response: { json: unknown }) => Promise<void> }) => {
+    const body = route.request().postDataJSON() as { baseDocumentId: string; amendmentDocumentIds?: string[] };
+    const req = buildMatterReadingRequest({
+      documents: readingDocs,
+      chunksByDocumentId: new Map(Object.entries(texts).map(([id, text]) => [id, [text]])),
+      baseDocumentId: body.baseDocumentId,
+      amendmentDocumentIds: body.amendmentDocumentIds ?? [],
+    });
+    const analysis = await analyzeAgreementText(
+      serviceUrl,
+      { agreement_key: `e2e-price-scenario-reading:${matterId}`, base: req.base, amendments: req.amendments },
+      { apiKey },
+    );
+    await route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        analysisId: analysis.analysis_id,
+        engineVersion: analysis.engine_version,
+        documentShas: (body.amendmentDocumentIds ?? []).concat(body.baseDocumentId).map((documentId) => ({
+          documentId,
+          serverSha256: "a".repeat(64),
+        })),
+        readingBindingToken: "e".repeat(64),
+        disclaimer: analysis.disclaimer,
+        notes: req.notes,
+        warnings: analysis.warnings,
+        operativeStatusUncertain: analysis.warnings.length > 0 || req.notes.length > 0,
+        documents: req.documents,
+        facts: projectReadingFacts(analysis, req.documents),
+        calendar: projectReadingCalendar(analysis, req.documents),
+        deadlines: projectReadingDeadlines(analysis, req.documents),
+        exposure: analysis.exposure,
+        impacts: analysis.exposure.domains.flatMap((domain) =>
+          domain.impacts.map((impact) => ({
+            domain: domain.domain,
+            area: impact.area,
+            summary: impact.summary,
+            amount: impact.amount,
+            determination: impact.determination,
+            kind: impact.kind,
+            citations: projectReadingCitations(impact.citations, req.documents),
+            source_fact_ids: impact.source_fact_ids,
+          })),
+        ),
+      },
+    });
+  };
+
+  await page.route(`**/api/matters/${matterId}/reading/price-scenario`, async (route) => {
+    const body = route.request().postDataJSON() as {
+      baseDocumentId: string;
+      amendmentDocumentIds?: string[];
+      product: string;
+      proposedIncreasePercent: string;
+      quantity?: string;
+    };
+    const req = buildMatterReadingRequest({
+      documents: readingDocs,
+      chunksByDocumentId: new Map(Object.entries(texts).map(([id, text]) => [id, [text]])),
+      baseDocumentId: body.baseDocumentId,
+      amendmentDocumentIds: body.amendmentDocumentIds ?? [],
+    });
+    const scenario = await runPriceScenario(
+      serviceUrl,
+      {
+        agreement_key: `e2e-price-scenario:${matterId}`,
+        base: req.base,
+        amendments: req.amendments,
+        product: body.product,
+        proposed_increase_percent: body.proposedIncreasePercent,
+        quantity: body.quantity ? Number(body.quantity) : null,
+      },
+      { apiKey },
+    );
+    await route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        notes: req.notes,
+        documents: req.documents,
+        scenario: {
+          determination: scenario.determination,
+          status: scenario.status,
+          reason: scenario.reason,
+          product: scenario.product,
+          proposedIncreasePercent: scenario.proposed_increase_percent,
+          quantity: scenario.quantity,
+          contractUnitPrice: scenario.contract_unit_price,
+          proposedUnitPrice: scenario.proposed_unit_price,
+          maximumUnitPrice: scenario.maximum_unit_price,
+          difference: scenario.difference,
+          capPercent: scenario.cap_percent,
+          proposedRevenueIncrease: scenario.proposed_revenue_increase,
+          revenueIncreaseAtCap: scenario.revenue_increase_at_cap,
+          amountAboveCap: scenario.amount_above_cap,
+          priceCitation: scenario.price_citation
+            ? projectReadingCitations([scenario.price_citation], req.documents)[0]
+            : null,
+          capCitation: scenario.cap_citation
+            ? projectReadingCitations([scenario.cap_citation], req.documents)[0]
+            : null,
+          assumptionLabel: scenario.assumption_label,
+          scenarioNote: scenario.scenario_note,
+          noticePointer: scenario.notice_pointer,
+        },
+      },
+    });
+  });
+
+  await page.route(`**/api/matters/${matterId}/reading`, async (route) => {
+    if (route.request().url().endsWith("/reading/price-scenario")) {
+      await route.fallback();
+      return;
+    }
+    await fulfillReading(route);
+  });
+
+  const saveVerifiedScreenshot = async (filename: string) => {
+    const outPath = path.resolve(artifactsDir, filename);
+    await rm(outPath, { force: true });
+    await page.getByTestId("matter-reading-price-scenario").screenshot({ path: outPath });
+    const fileStat = await stat(outPath);
+    expect(fileStat.isFile(), `${filename} is missing`).toBe(true);
+    expect(fileStat.size, `${filename} is empty`).toBeGreaterThan(0);
+  };
+
+  await page.goto(`/matters/${matterId}`);
+
+  // CT-04-AC1: Harborline base only, NW-100 at 2% within cap
+  await page.getByTestId("reading-base").selectOption(msaDocId);
+  await page.getByTestId("read-documents").click();
+  await expect(page.getByTestId("matter-reading-price-scenario")).toBeVisible();
+  await page.getByTestId("price-scenario-product").selectOption("NW-100");
+  await page.getByTestId("price-scenario-increase").fill("2");
+  await page.getByTestId("price-scenario-submit").click();
+  await expect(page.getByTestId("price-scenario-assumption")).toContainText('Assumption — "Your inputs, not from the contract"');
+  await expect(page.getByTestId("price-scenario-note")).toContainText("One annual adjustment, treating the cited contract price as the prior unit price");
+  await expect(page.getByTestId("price-scenario-proposed-price")).toHaveText("USD 12.6480");
+  await expect(page.getByTestId("price-scenario-max-price")).toHaveText("USD 12.7720");
+  await expect(page.getByTestId("price-scenario-status")).toHaveText("Within stated cap");
+  await expect(page.getByTestId("price-scenario-price-quote")).toContainText("Section 2.1");
+  await expect(page.getByTestId("price-scenario-cap-quote")).toContainText("Section 2.3");
+  await saveVerifiedScreenshot("ct04-ac1-harborline-2pct-within-cap.png");
+
+  await page.getByTestId("price-scenario-increase").fill("3");
+  await page.getByTestId("price-scenario-submit").click();
+  await expect(page.getByTestId("price-scenario-status")).toHaveText("Within stated cap");
+  await expect(page.getByTestId("price-scenario-proposed-price")).toHaveText("USD 12.7720");
+
+  // CT-04-AC2: base + amendment, 5%, qty 10,000 exceeds cap with revenue totals
+  await page.getByLabel("harborline_amendment_1.txt", { exact: true }).check();
+  await page.getByTestId("read-documents").click();
+  await page.getByTestId("price-scenario-product").selectOption("NW-100");
+  await page.getByTestId("price-scenario-increase").fill("5");
+  await page.getByTestId("price-scenario-quantity").fill("10000");
+  await page.getByTestId("price-scenario-submit").click();
+  await expect(page.getByTestId("price-scenario-proposed-price")).toHaveText("USD 13.0200");
+  await expect(page.getByTestId("price-scenario-status")).toHaveText("Exceeds stated cap");
+  await expect(page.getByTestId("price-scenario-proposed-revenue")).toHaveText("USD 6,200.00");
+  await expect(page.getByTestId("price-scenario-capped-revenue")).toHaveText("USD 3,720.00");
+  await expect(page.getByTestId("price-scenario-above-cap")).toHaveText("USD 2,480.00");
+  await saveVerifiedScreenshot("ct04-ac2-harborline-5pct-qty-exceeds.png");
+
+  // No-quantity response omits revenue totals
+  await page.getByTestId("price-scenario-quantity").fill("");
+  await page.getByTestId("price-scenario-submit").click();
+  await expect(page.getByTestId("price-scenario-status")).toHaveText("Exceeds stated cap");
+  await expect(page.getByTestId("price-scenario-proposed-revenue")).toHaveCount(0);
+
+  // CT-04-AC4(a): Section 2.3 removed -> Cannot be determined (screenshot)
+  await page.getByTestId("reading-base").selectOption(noCapDocId);
+  await page.getByTestId("read-documents").click();
+  await page.getByTestId("price-scenario-product").selectOption("NW-100");
+  await page.getByTestId("price-scenario-increase").fill("2");
+  await page.getByTestId("price-scenario-submit").click();
+  await expect(page.getByTestId("price-scenario-undetermined")).toContainText("Cannot be determined");
+  await expect(page.getByTestId("price-scenario-undetermined")).toContainText("No operative annual price adjustment cap");
+  await expect(page.getByTestId("price-scenario-supported")).toHaveCount(0);
+  await saveVerifiedScreenshot("ct04-ac4a-missing-cap-cannot-be-determined.png");
+
+  // CT-04-AC5: changing an input clears the displayed result
+  await page.getByTestId("reading-base").selectOption(msaDocId);
+  await page.getByTestId("read-documents").click();
+  await page.getByTestId("price-scenario-product").selectOption("NW-100");
+  await page.getByTestId("price-scenario-increase").fill("2");
+  await page.getByTestId("price-scenario-submit").click();
+  await expect(page.getByTestId("price-scenario-result")).toBeVisible();
+  await page.getByTestId("price-scenario-increase").fill("4");
+  await expect(page.getByTestId("price-scenario-result")).toHaveCount(0);
+  await saveVerifiedScreenshot("ct04-ac5-cleared-on-input-change.png");
 });

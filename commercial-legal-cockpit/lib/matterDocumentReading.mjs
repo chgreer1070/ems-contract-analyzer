@@ -89,6 +89,59 @@ export function parseTypedQuarterEnd(body) {
   return value;
 }
 
+/**
+ * Product, proposed annual increase, and optional quantity for a temporary price scenario.
+ * The cockpit does no money arithmetic — it only validates the shape of the inputs.
+ */
+export function parsePriceScenarioInputs(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) fail("JSON object required.", 400);
+  const product = body.product;
+  if (typeof product !== "string" || !product.trim()) fail("Choose a product.", 400);
+  if (!Object.prototype.hasOwnProperty.call(body, "proposedIncreasePercent")) {
+    fail("Enter a proposed annual price increase percent.", 400);
+  }
+  const rawIncrease = body.proposedIncreasePercent;
+  if (rawIncrease === null || rawIncrease === undefined || rawIncrease === "") {
+    fail("Enter a proposed annual price increase percent.", 400);
+  }
+  if (typeof rawIncrease === "boolean" || (typeof rawIncrease !== "number" && typeof rawIncrease !== "string")) {
+    fail("The proposed increase must be a number from 0 through 100.", 400);
+  }
+  const increaseText = String(rawIncrease).trim();
+  if (!/^\d+(?:\.\d+)?$/.test(increaseText)) {
+    fail("The proposed increase must be a number from 0 through 100.", 400);
+  }
+  const increase = Number(increaseText);
+  if (!Number.isFinite(increase) || increase < 0 || increase > 100) {
+    fail("The proposed increase must be a number from 0 through 100.", 400);
+  }
+
+  let quantity = null;
+  if (Object.prototype.hasOwnProperty.call(body, "quantity") && body.quantity !== null && body.quantity !== undefined && body.quantity !== "") {
+    if (typeof body.quantity === "boolean") fail("Quantity must be a positive whole number when provided.", 400);
+    if (typeof body.quantity === "number") {
+      if (!Number.isInteger(body.quantity) || body.quantity <= 0) {
+        fail("Quantity must be a positive whole number when provided.", 400);
+      }
+      quantity = body.quantity;
+    } else if (typeof body.quantity === "string") {
+      const text = body.quantity.trim();
+      if (!/^\d+$/.test(text) || Number(text) <= 0) {
+        fail("Quantity must be a positive whole number when provided.", 400);
+      }
+      quantity = Number(text);
+    } else {
+      fail("Quantity must be a positive whole number when provided.", 400);
+    }
+  }
+
+  return {
+    product: product.trim(),
+    proposedIncreasePercent: increaseText,
+    quantity,
+  };
+}
+
 export function assertReadable(document) {
   if (document.deletionStatus !== "ACTIVE") fail(`${document.filename} is not an active source file.`);
   if (document.securityScanStatus !== "CLEAN") fail(`${document.filename} has not passed the security scan.`);

@@ -7,11 +7,45 @@ try {
  const page = await browser.newPage();
  let finishReading;
  const pending = new Promise(resolve => { finishReading = resolve; });
- const reading = { disclaimer: 'Reading A only', notes: [], warnings: [], operativeStatusUncertain: false, facts: [{id:'a',kind:'fact',operative:true,statement:'A private term',citations:[]}], impacts:[] };
+ const reading = { disclaimer: 'Reading A only', notes: [], warnings: [], operativeStatusUncertain: false, facts: [{id:'a',kind:'fact',operative:true,statement:'The unit price for product NW-100 is USD 12.40 per unit.',attributes:{sku:'NW-100',unit_price:'12.40',currency:'USD',per_unit:true},citations:[{quote:'2.1 Unit Prices. The unit price for product NW-100 is USD 12.40 per unit.',originalFilename:'A.txt',sourceDocumentId:'doc-A',section:'2.1'}]}], impacts:[], calendar:[], deadlines:[] };
+ let finishPriceScenario;
+ const pendingPrice = new Promise(resolve => { finishPriceScenario = resolve; });
  await page.route('http://reading.test/**', async route => {
   const url = route.request().url();
   if (url.endsWith('/documents')) return route.fulfill({ json: { documents: [{ id: url.includes('/A/') ? 'doc-A' : 'doc-B', filename: url.includes('/A/') ? 'A.txt' : 'B.txt', document_type: 'MSA', extraction_method: 'PLAIN_TEXT', extraction_status: 'EXTRACTED', integrity_status: 'SERVER_VERIFIED', security_scan_status: 'CLEAN', deletion_status: 'ACTIVE', source_status: 'EXECUTED' }] } });
   if (url.endsWith('/reading/snapshots')) return route.fulfill({ json: { ok:true, relianceRecord:false, approval:false, disclaimer:'Saved reading snapshot — not an approval.', snapshots:[] } });
+  if (url.endsWith('/reading/price-scenario')) {
+    await pendingPrice;
+    return route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        notes: [],
+        scenario: {
+          determination: 'supported',
+          status: 'Within stated cap',
+          reason: null,
+          product: 'NW-100',
+          proposedIncreasePercent: '2',
+          quantity: null,
+          contractUnitPrice: 'USD 12.40',
+          proposedUnitPrice: 'USD 12.6480',
+          maximumUnitPrice: 'USD 12.7720',
+          difference: 'USD -0.1240',
+          capPercent: '3',
+          proposedRevenueIncrease: null,
+          revenueIncreaseAtCap: null,
+          amountAboveCap: null,
+          priceCitation: { quote: '2.1 Unit Prices. The unit price for product NW-100 is USD 12.40 per unit.', originalFilename: 'A.txt', section: '2.1', sourceDocumentId: 'doc-A' },
+          capCitation: { quote: '2.3 Adjustment Cap. Any annual price adjustment shall not exceed three percent (3%) of the prior unit price.', originalFilename: 'A.txt', section: '2.3', sourceDocumentId: 'doc-A' },
+          assumptionLabel: 'Assumption — "Your inputs, not from the contract"',
+          scenarioNote: 'One annual adjustment, treating the cited contract price as the prior unit price. Revenue only, not margin. Not a price change, a notice, or an approval.',
+          noticePointer: 'Price-notice dates stay on the existing notice calendar. This scenario does not recalculate notice dates.',
+        },
+      },
+    });
+  }
   if (url.endsWith('/reading')) { await pending; return route.fulfill({json:{...reading, analysisId:'analysis-A', engineVersion:'test', documentShas:[{documentId:url.includes('/A/')?'doc-A':'doc-B', serverSha256:'a'.repeat(64)}], readingBindingToken:'e'.repeat(64), exposure:{domains:[]}}}); }
   return route.fulfill({contentType:'text/html',body:'<html><body><div id="root"></div></body></html>'});
  });
@@ -64,4 +98,18 @@ try {
  assert.match(undatedText, /no calendar date can be determined/);
  assert.equal(await calendarEntries.nth(1).locator('time').count(), 0, 'An undated entry shows no date');
  console.log('PASS notice calendar shows ISO dates, undated reasons and citations');
+
+ // CT-04: price scenario clears when inputs change; a late response cannot restore it.
+ reading.facts = [{id:'price',kind:'fact',operative:true,statement:'The unit price for product NW-100 is USD 12.40 per unit.',attributes:{sku:'NW-100',unit_price:'12.40',currency:'USD',per_unit:true},citations:[{quote:'2.1 Unit Prices. The unit price for product NW-100 is USD 12.40 per unit.',originalFilename:'B.txt',sourceDocumentId:'doc-B',section:'2.1'}]}];
+ await page.getByTestId('read-documents').click();
+ await page.getByTestId('matter-reading-price-scenario').waitFor();
+ await page.getByTestId('price-scenario-product').selectOption('NW-100');
+ await page.getByTestId('price-scenario-increase').fill('2');
+ await page.getByTestId('price-scenario-submit').click();
+ await page.getByTestId('price-scenario-increase').fill('3');
+ finishPriceScenario();
+ await page.waitForResponse(response => response.url().endsWith('/reading/price-scenario'));
+ await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+ assert.equal(await page.getByTestId('price-scenario-result').count(), 0, 'Changing an input must clear a pending price scenario result');
+ console.log('PASS price scenario clears on input change and ignores late responses');
 } finally { await browser.close(); }

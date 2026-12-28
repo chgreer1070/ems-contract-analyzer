@@ -90,9 +90,10 @@ export type ContractTwinAnalysis = {
     statement: string;
     operative: boolean;
     depends_on?: string[];
+    attributes?: Record<string, string | number | boolean | null>;
     citations: ContractTwinCitation[];
   }>;
-calendar: ContractTwinCalendarEntry[];
+  calendar: ContractTwinCalendarEntry[];
   exposure: {
     domains: Array<{
       domain: "pricing" | "ncnr" | "excess_and_obsolete";
@@ -233,6 +234,57 @@ export async function analyzeAgreementText(
     throw new ContractTwinRequestError(await readServiceError(response), response.status);
   }
   return readJsonBody<ContractTwinAnalysis>(response);
+}
+
+export type ContractTwinPriceScenarioRequest = ContractTwinAgreementRequest & {
+  product: string;
+  proposed_increase_percent: string | number;
+  quantity?: number | null;
+};
+
+export type ContractTwinPriceScenarioResult = {
+  determination: "supported" | "cannot_be_determined";
+  status: "Within stated cap" | "Exceeds stated cap" | null;
+  reason: string | null;
+  product: string;
+  proposed_increase_percent: string;
+  quantity: number | null;
+  contract_unit_price: string | null;
+  proposed_unit_price: string | null;
+  maximum_unit_price: string | null;
+  difference: string | null;
+  cap_percent: string | null;
+  proposed_revenue_increase: string | null;
+  revenue_increase_at_cap: string | null;
+  amount_above_cap: string | null;
+  price_citation: ContractTwinCitation | null;
+  cap_citation: ContractTwinCitation | null;
+  assumption_label: string;
+  scenario_note: string;
+  notice_pointer: string;
+  reliance_record: false;
+  approval: false;
+};
+
+export async function runPriceScenario(
+  serviceUrl: string,
+  body: ContractTwinPriceScenarioRequest,
+  options: { apiKey: string; fetchImpl?: typeof fetch },
+): Promise<ContractTwinPriceScenarioResult> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const response = await fetchImpl(contractTwinServiceUrl(serviceUrl, "/v1/price-scenarios"), {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+      "x-api-key": options.apiKey,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new ContractTwinRequestError(await readServiceError(response), response.status);
+  }
+  return readJsonBody<ContractTwinPriceScenarioResult>(response);
 }
 
 export async function markAgreementLookedAt(
