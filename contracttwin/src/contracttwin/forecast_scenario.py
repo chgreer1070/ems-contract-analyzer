@@ -19,7 +19,6 @@ from contracttwin.price_scenario import (
     _NAMED_PRODUCT,
     _NEXT_SECTION,
     _citation as _price_citation,
-    _clause_text,
     _eligible_unit_price,
     _format_revenue,
     _sku_appears_in_texts,
@@ -89,10 +88,24 @@ _FORECAST_SCHEDULE_LINE = re.compile(
     r"\bforecast\s+schedule\b|\bschedule\b[^\n]{0,40}\bforecast\b",
     re.IGNORECASE,
 )
-_UNIQUE_MATERIALS = re.compile(r"\bunique\s+materials?\b", re.IGNORECASE)
-_ACTUAL_COST = re.compile(r"\bactual\s+cost\b", re.IGNORECASE)
-_FINISHED_GOODS = re.compile(r"\bfinished\s+goods?\b", re.IGNORECASE)
-_CONTRACT_PRICE = re.compile(r"\bcontract\s+price\b", re.IGNORECASE)
+_UNIQUE_AT_ACTUAL_COST = re.compile(
+    r"\bunique\s+(?:materials?|components?)\s+at\s+"
+    r"(?:(?:the\s+|manufacturer'?s\s+)?)?actual\s+cost\b",
+    re.IGNORECASE,
+)
+_FINISHED_AT_CONTRACT_PRICE = re.compile(
+    r"\bfinished\s+goods?\s+at\s+(?:the\s+)?contract\s+price\b",
+    re.IGNORECASE,
+)
+_UNIQUE_AT_CONTRACT_PRICE = re.compile(
+    r"\bunique\s+(?:materials?|components?)\s+at\s+(?:the\s+)?contract\s+price\b",
+    re.IGNORECASE,
+)
+_FINISHED_AT_ACTUAL_COST = re.compile(
+    r"\bfinished\s+goods?\s+at\s+"
+    r"(?:(?:the\s+|manufacturer'?s\s+)?)?actual\s+cost\b",
+    re.IGNORECASE,
+)
 _FORECAST_REDUCTION = re.compile(r"\bforecast\s+reduction\b", re.IGNORECASE)
 _FLEXIBILITY_REF = re.compile(r"\bflexibility\b", re.IGNORECASE)
 _EO_OUTSIDE_FLEXIBILITY = re.compile(
@@ -367,12 +380,7 @@ def evaluate_forecast_scenario(
             "for this scenario."
         )
         if eo_section is not None:
-            update["eo_citation"] = ForecastScenarioCitation(
-                document_id=eo_section.document_id,
-                document_name=eo_section.document_name,
-                section=eo_section.section,
-                quote=eo_section.title,
-            )
+            update["eo_citation"] = _eo_scenario_citation(eo_section, analysis, texts)
         # Never value inventory under Section 4.1 when within flexibility.
         # Never say the customer owes nothing.
     else:
@@ -381,12 +389,7 @@ def evaluate_forecast_scenario(
             update["eo_trigger_met"] = False
         else:
             update["eo_trigger_met"] = True
-            update["eo_citation"] = ForecastScenarioCitation(
-                document_id=eo_section.document_id,
-                document_name=eo_section.document_name,
-                section=eo_section.section,
-                quote=eo_section.title,
-            )
+            update["eo_citation"] = _eo_scenario_citation(eo_section, analysis, texts)
             if unique_supplied:
                 assert unique_cost is not None
                 update["unique_materials_value"] = _format_revenue(unique_cost)
@@ -434,7 +437,7 @@ def _eligible_flexibility(
     scoped_away = False
     rejected_reason: str | None = None
     for fact in candidates:
-        quote = _clause_text(fact, document_texts) or _primary_quote(fact)
+        quote = _full_clause_text(fact, document_texts) or _primary_quote(fact)
         if not quote:
             return (
                 None,
@@ -537,12 +540,19 @@ def _eligible_eo_clause(
             continue
         text = _wrapped_section_text(section.title or "", document_texts)
         if not (
-            _UNIQUE_MATERIALS.search(text)
-            and _ACTUAL_COST.search(text)
-            and _FINISHED_GOODS.search(text)
-            and _CONTRACT_PRICE.search(text)
-            and _FORECAST_REDUCTION.search(text)
+            _FORECAST_REDUCTION.search(text)
             and _FLEXIBILITY_REF.search(text)
+        ):
+            continue
+        if _UNIQUE_AT_CONTRACT_PRICE.search(text) or _FINISHED_AT_ACTUAL_COST.search(text):
+            rejected_reason = (
+                "The cited E&O clause does not bind unique materials to actual cost and finished "
+                "goods to the contract price, so E&O inventory value cannot be determined."
+            )
+            continue
+        if not (
+            _UNIQUE_AT_ACTUAL_COST.search(text)
+            and _FINISHED_AT_CONTRACT_PRICE.search(text)
         ):
             continue
         if _NEGATED_EO_LIABILITY.search(text) or not _AFFIRMATIVE_EO_LIABILITY.search(text):
@@ -593,6 +603,22 @@ def _eligible_eo_clause(
     return matches[0], ""
 
 
+def _section_continuation_lines(remainder: str) -> list[str]:
+    """Read continuation lines until the next section boundary or blank gap."""
+
+    extra: list[str] = []
+    for line in remainder.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if extra:
+                break
+            continue
+        if _SECTION_BOUNDARY.match(stripped) or _NEXT_SECTION.match(stripped):
+            break
+        extra.append(stripped)
+    return extra
+
+
 def _wrapped_section_text(title: str, document_texts: list[str]) -> str:
     """Return the section title plus the rest of that section's body.
 
@@ -607,20 +633,101 @@ def _wrapped_section_text(title: str, document_texts: list[str]) -> str:
         start = text.find(title)
         if start < 0:
             continue
-        extra: list[str] = []
-        for line in text[start + len(title) :].splitlines():
-            stripped = line.strip()
-            if not stripped:
-                if extra:
-                    break
-                continue
-            if _SECTION_BOUNDARY.match(stripped) or _NEXT_SECTION.match(stripped):
-                break
-            extra.append(stripped)
+        extra = _section_continuation_lines(text[start + len(title) :])
         if extra:
             return f"{title} {' '.join(extra)}"
         return title
     return title
+
+
+def _full_clause_text(fact: Fact, document_texts: list[str]) -> str:
+    """Return the cited sentence plus the rest of that section's body.
+
+    Unlike price-scenario clause wrapping, a capitalized restriction on the next
+    line of the same section is included so flexibility conditions are visible.
+    """
+
+    quote = _primary_quote(fact)
+    if not quote:
+        return ""
+    for text in document_texts:
+        start = text.find(quote)
+        if start < 0:
+            continue
+        extra = _section_continuation_lines(text[start + len(quote) :])
+        if extra:
+            return f"{quote} {' '.join(extra)}"
+        return quote
+    return quote
+
+
+def _document_texts_by_id(
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+) -> dict[str, str]:
+    by_id: dict[str, str] = {}
+    for index, document in enumerate(analysis.documents):
+        if index < len(document_texts):
+            by_id[document.document_id] = document_texts[index]
+    return by_id
+
+
+def _eo_scenario_citation(
+    section,
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+) -> ForecastScenarioCitation:
+    """Cite verbatim text from a named source document for an E&O section.
+
+    Word-substituted sections are synthesized; their reconstructed title is not
+    a quote from either the MSA or the amendment. Prefer the clause-register
+    citation (amendment instruction for substitutions), then any verbatim title.
+    """
+
+    texts_by_id = _document_texts_by_id(analysis, document_texts)
+    for clause in analysis.clause_register:
+        if not clause.operative or clause.section != section.section:
+            continue
+        if clause.document_id != section.document_id:
+            continue
+        citation = clause.citation
+        named = texts_by_id.get(citation.document_id, "")
+        if citation.quote and citation.quote in named:
+            return ForecastScenarioCitation(
+                document_id=citation.document_id,
+                document_name=citation.document_name,
+                section=citation.section or clause.section,
+                quote=citation.quote,
+            )
+    title = section.title or ""
+    named = texts_by_id.get(section.document_id, "")
+    if title and title in named:
+        return ForecastScenarioCitation(
+            document_id=section.document_id,
+            document_name=section.document_name,
+            section=section.section,
+            quote=title,
+        )
+    # Last resort: keep section identity, but never invent a quote that is not
+    # present in the named document when a shorter verbatim slice is available.
+    for document_id, text in texts_by_id.items():
+        if title and title in text:
+            document_name = next(
+                (document.name for document in analysis.documents if document.document_id == document_id),
+                section.document_name,
+            )
+            return ForecastScenarioCitation(
+                document_id=document_id,
+                document_name=document_name,
+                section=section.section,
+                quote=title,
+            )
+    return ForecastScenarioCitation(
+        document_id=section.document_id,
+        document_name=section.document_name,
+        section=section.section,
+        quote=title,
+    )
 
 
 def _standard_materials_section(analysis: AgreementAnalysis):

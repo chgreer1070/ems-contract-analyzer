@@ -716,3 +716,85 @@ def test_ct05_zero_inventory_counts_as_supplied_for_combined() -> None:
     assert result.unique_materials_value == "USD 0.00"
     assert result.finished_goods_value == "USD 0.00"
     assert result.combined_eo_value == "USD 0.00"
+
+
+def test_ct05_next_line_approval_restriction_on_flexibility_cannot_be_determined() -> None:
+    restricted = HARBORLINE_BASE.replace(
+        "without creating NCNR liability.\n",
+        "without creating NCNR liability.\nThis right is subject to prior written approval.\n",
+    )
+    result = run_forecast_scenario(
+        _base_only(restricted),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.forecast_revenue_removed is None
+    assert result.combined_eo_value is None
+    assert result.eo_trigger_met is None
+    assert "conditional" in (result.reason or "").lower()
+
+
+def test_ct05_swapped_eo_valuation_bases_withhold_inventory_value() -> None:
+    swapped = HARBORLINE_BASE.replace(
+        "unique materials at Manufacturer's actual cost and for finished goods at the contract price",
+        "unique materials at the contract price and finished goods at Manufacturer's actual cost",
+    )
+    result = run_forecast_scenario(
+        _base_only(swapped),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.eo_trigger_met is False
+    assert result.combined_eo_value is None
+    assert result.unique_materials_value is None
+    assert result.finished_goods_value is None
+    assert result.eo_withheld_reason is not None
+    assert "bind unique materials to actual cost" in result.eo_withheld_reason
+
+
+def test_ct05_word_amended_eo_citation_is_verbatim_in_named_source() -> None:
+    amendment = (
+        'This Amendment No. 7 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        'A. Section 4.1 is amended by substituting "Customer is liable" for "Customer shall be liable".\n\n'
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    result = run_forecast_scenario(
+        _with_amendment(amendment, "Amendment No. 7"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.eo_trigger_met is True
+    assert result.combined_eo_value == "USD 9,460.00"
+    assert result.eo_citation is not None
+    quote = result.eo_citation.quote
+    assert quote
+    assert quote in amendment or quote in HARBORLINE_BASE
+    # Reconstructed conformed §4.1 is not a verbatim quote from either source.
+    assert "Customer is liable for Excess and Obsolete unique materials" not in quote
+    if quote in amendment:
+        assert result.eo_citation.document_name == "Amendment No. 7"
+        assert "substituting" in quote
+    else:
+        assert result.eo_citation.document_name == "Harborline MSA"
+        assert quote in HARBORLINE_BASE
