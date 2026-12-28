@@ -101,11 +101,11 @@ A dated amendment that replaces Section 4.2 (for example with a thirty (30) day 
 Withhold **only** the standard-materials result (unique materials, finished goods, combined E&O, and forecast revenue remain as in CT-05) when:
 
 - The clause is conditional (extra notice/approval prerequisite beyond the purchase window)
-- Liability is negated or supplier-side
+- Liability is negated, excluded, or supplier-side, including a separate section that says the customer is not liable for standard materials or that standard materials are excluded from customer liability
 - The clause is product-scoped to another product
 - The reference date is not the forecast demand date (for example the purchase order date)
 - The window is stated in weeks or months
 - More than one operative standard-materials clause applies
-- An amendment touching Section 4.2 / the standard-materials clause was not applied
+- An amendment touching Section 4.2 / the standard-materials clause was not applied, including when the reading's warning does not name the section but the unapplied amendment text does
 
 Standard-materials value is never added to unique-materials, finished-goods, combined E&O, or forecast revenue removed. It does not depend on unit price, so an unapplied pricing amendment does not withhold it.

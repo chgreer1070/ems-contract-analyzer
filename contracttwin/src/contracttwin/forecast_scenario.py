@@ -268,13 +268,40 @@ _SUPPORTED_STANDARD_MATERIALS = re.compile(
     rf"of\s+the\s+forecast\s+demand\s+date\.?\s*$",
     re.IGNORECASE,
 )
+# Affirmative and negated liability both count as operative standard-materials
+# screening so a second "shall not be liable" section cannot be ignored.
+_STANDARD_MATERIALS_LIABILITY_VERB = (
+    rf"(?:{_EO_LIABILITY_VERB}|"
+    r"shall\s+not\s+be\s+liable|is\s+not\s+liable|"
+    r"shall\s+not\s+be\s+responsible|is\s+not\s+responsible|"
+    r"is\s+not\s+obligated\s+to\s+(?:pay|reimburse|purchase))"
+)
 _STANDARD_MATERIALS_LIABILITY_MENTION = re.compile(
-    rf"\b(?:{_CUSTOMER_SIDE_PARTY}|{_SUPPLIER_SIDE_PARTY})\s+{_EO_LIABILITY_VERB}\b"
+    rf"\b(?:{_CUSTOMER_SIDE_PARTY}|{_SUPPLIER_SIDE_PARTY})\s+{_STANDARD_MATERIALS_LIABILITY_VERB}\b"
     rf"(?:(?!\n\n)[\s\S]){{0,240}}?"
     rf"\bstandard\s+materials?\b|"
     rf"\bstandard\s+materials?\b"
     rf"(?:(?!\n\n)[\s\S]){{0,240}}?"
-    rf"\b(?:{_CUSTOMER_SIDE_PARTY}|{_SUPPLIER_SIDE_PARTY})\s+{_EO_LIABILITY_VERB}\b",
+    rf"\b(?:{_CUSTOMER_SIDE_PARTY}|{_SUPPLIER_SIDE_PARTY})\s+{_STANDARD_MATERIALS_LIABILITY_VERB}\b",
+    re.IGNORECASE,
+)
+# Exclusion / negation that does not use a party + verb pair still counts as an
+# operative standard-materials clause so a second exception section cannot be ignored.
+_STANDARD_MATERIALS_EXCLUSION_PHRASE = (
+    r"(?:shall\s+not\s+be\s+liable|is\s+not\s+liable|"
+    r"shall\s+not\s+be\s+responsible|is\s+not\s+responsible|"
+    r"is\s+not\s+obligated\s+to\s+(?:pay|reimburse|purchase)|"
+    r"not\s+liable|no\s+liability|"
+    r"exclud(?:e|es|ed|ing)|exclusion|"
+    r"waives?\b[^\n.]{0,40}\bliability)"
+)
+_STANDARD_MATERIALS_EXCLUSION_MENTION = re.compile(
+    rf"\b{_STANDARD_MATERIALS_EXCLUSION_PHRASE}\b"
+    rf"(?:(?!\n\n)[\s\S]){{0,240}}?"
+    rf"\bstandard\s+materials?\b|"
+    rf"\bstandard\s+materials?\b"
+    rf"(?:(?!\n\n)[\s\S]){{0,240}}?"
+    rf"\b{_STANDARD_MATERIALS_EXCLUSION_PHRASE}\b",
     re.IGNORECASE,
 )
 
@@ -1363,6 +1390,31 @@ def _eo_scenario_citation(
     )
 
 
+def _unapplied_standard_materials_from_amendment_text(
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+) -> str | None:
+    """Withhold SM when an unapplied amendment's source text touches §4.2 / SM."""
+
+    texts_by_id = _document_texts_by_id(analysis, document_texts)
+    for document in analysis.documents:
+        if document.role != "amendment":
+            continue
+        unapplied = any(
+            document.name in warning and _UNAPPLIED_AMENDMENT.search(warning)
+            for warning in analysis.warnings
+        )
+        if not unapplied:
+            continue
+        text = texts_by_id.get(document.document_id, "")
+        if text and _STANDARD_MATERIALS_CHANGE.search(text):
+            return (
+                "An amendment that changes Section 4.2 or the standard-materials clause "
+                "was not applied, so standard materials cannot be valued."
+            )
+    return None
+
+
 def _is_standard_materials_only_clause(text: str) -> bool:
     """True for a standard-materials window clause that is not unique/finished E&O."""
 
@@ -1538,6 +1590,14 @@ def _eligible_standard_materials_clause(
                     "was not applied, so standard materials cannot be valued."
                 )
                 break
+    if stale is None:
+        # Some unapplied warnings are generic and do not name the section. Inspect
+        # the unapplied amendment's own text so a §4.2 / standard-materials change
+        # still withholds the standard-materials line.
+        stale = _unapplied_standard_materials_from_amendment_text(
+            analysis,
+            document_texts,
+        )
     if stale is not None:
         return None, None, stale
 
@@ -1554,7 +1614,10 @@ def _eligible_standard_materials_clause(
         )
         if not _STANDARD_MATERIALS.search(text):
             continue
-        if not _STANDARD_MATERIALS_LIABILITY_MENTION.search(text):
+        if not (
+            _STANDARD_MATERIALS_LIABILITY_MENTION.search(text)
+            or _STANDARD_MATERIALS_EXCLUSION_MENTION.search(text)
+        ):
             continue
         candidates.append((section, text))
 
@@ -1749,6 +1812,10 @@ def _optional_unique_cost(value: str | int | Decimal | None) -> Decimal | None:
 
 
 def _optional_standard_materials_cost(value: str | int | Decimal | None) -> Decimal | None:
+    if isinstance(value, bool):
+        raise ValueError(
+            "Standard materials actual cost must be a non-negative USD amount with at most two decimals."
+        )
     if value is None or str(value).strip() == "":
         return None
     text = str(value).strip()

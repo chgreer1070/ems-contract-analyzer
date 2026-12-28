@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from contracttwin.api import app, get_repository
@@ -1896,6 +1898,32 @@ def test_ct07_ac4_partial_and_unsupported_inputs() -> None:
     assert unapplied.standard_materials_withheld_reason is not None
     assert "was not applied" in unapplied.standard_materials_withheld_reason.lower()
 
+    # Codex P1: generic unapplied warning that does not name Section 4.2 still
+    # withholds when the amendment text itself touches the purchase window.
+    generic_unapplied = (
+        'This Amendment No. 4 is entered into as of May 15, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. Section 4.2 of the Agreement is amended as follows: the purchase window is reduced "
+        "to thirty (30) days.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    generic = run_forecast_scenario(
+        _with_amendment(generic_unapplied, "Amendment No. 4"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert generic.combined_eo_value == "USD 9,460.00"
+    assert generic.standard_materials_value is None
+    assert generic.standard_materials_status is None
+    assert generic.standard_materials_withheld_reason is not None
+    assert "was not applied" in generic.standard_materials_withheld_reason.lower()
+
     # (f) cedarline unchanged
     cedar = run_forecast_scenario(
         AnalysisRequest(base_name="Cedarline Terms", base_text=CEDARLINE, amendments=[]),
@@ -2061,3 +2089,127 @@ def test_ct07_ac7_no_persistence_and_flags() -> None:
     assert body["standard_materials_value"] == "USD 3,000.00"
     assert get_repository().versions("ct07-no-store") == before_versions
     assert get_repository().list_audit() == before_audit
+
+
+def _run_ct07_outside_flex(
+    request: AnalysisRequest,
+    *,
+    standard_materials_actual_cost_usd: str | int | bool | None = "3000.00",
+    purchase_to_demand_days: str | int | bool | None = 45,
+):
+    return run_forecast_scenario(
+        request,
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd=standard_materials_actual_cost_usd,
+        purchase_to_demand_days=purchase_to_demand_days,
+    )
+
+
+def test_ct07_negated_standard_materials_clause_withholds_value() -> None:
+    # Separate section: Customer is not liable for standard materials without approval.
+    negated = _run_ct07_outside_flex(
+        _base_only(
+            HARBORLINE_BASE
+            + "\n\n4.3 Standard Materials Exception. Customer shall not be liable for standard "
+            "materials purchased without prior written approval.\n"
+        )
+    )
+    assert negated.combined_eo_value == "USD 9,460.00"
+    assert negated.standard_materials_value is None
+    assert negated.standard_materials_status is None
+    assert negated.standard_materials_withheld_reason is not None
+
+    excluded = _run_ct07_outside_flex(
+        _base_only(
+            HARBORLINE_BASE
+            + "\n\n4.3 Standard Materials Exception. Standard materials purchased without prior "
+            "written approval are excluded from Customer liability.\n"
+        )
+    )
+    assert excluded.combined_eo_value == "USD 9,460.00"
+    assert excluded.standard_materials_value is None
+    assert excluded.standard_materials_status is None
+    assert excluded.standard_materials_withheld_reason is not None
+
+
+def test_ct07_unapplied_section_42_window_amendment_withholds_value() -> None:
+    amendment = (
+        'This Amendment No. 4 is entered into as of May 15, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. Section 4.2 of the Agreement is amended as follows: the purchase window is reduced "
+        "to thirty (30) days.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    result = _run_ct07_outside_flex(_with_amendment(amendment, "Amendment No. 4"))
+    assert result.combined_eo_value == "USD 9,460.00"
+    assert result.standard_materials_value is None
+    assert result.standard_materials_status is None
+    assert result.standard_materials_window_days is None
+    assert result.standard_materials_withheld_reason is not None
+    assert "was not applied" in result.standard_materials_withheld_reason.lower()
+
+
+def test_ct07_bool_standard_materials_inputs_are_rejected() -> None:
+    request = _base_only()
+    for bad in (
+        {"standard_materials_actual_cost_usd": True, "purchase_to_demand_days": 45},
+        {"standard_materials_actual_cost_usd": False, "purchase_to_demand_days": 45},
+        {"standard_materials_actual_cost_usd": "3000.00", "purchase_to_demand_days": True},
+        {"standard_materials_actual_cost_usd": "3000.00", "purchase_to_demand_days": False},
+    ):
+        with pytest.raises(ValueError):
+            _run_ct07_outside_flex(
+                request,
+                standard_materials_actual_cost_usd=bad["standard_materials_actual_cost_usd"],
+                purchase_to_demand_days=bad["purchase_to_demand_days"],
+            )
+
+    base_doc = {"name": "Harborline MSA", "role": "base", "text": HARBORLINE_BASE}
+    for payload in (
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": True,
+            "purchase_to_demand_days": 45,
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": False,
+            "purchase_to_demand_days": 45,
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": "3000.00",
+            "purchase_to_demand_days": True,
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": "3000.00",
+            "purchase_to_demand_days": False,
+            "base": base_doc,
+        },
+    ):
+        response = client.post("/v1/forecast-scenarios", json=payload)
+        assert response.status_code in (400, 422), payload
+        body = response.json()
+        assert body.get("standard_materials_value") is None
+        assert body.get("determination") is None
