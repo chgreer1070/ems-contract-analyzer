@@ -282,6 +282,31 @@ def _anniversaries(
                     unresolved = True
                 else:
                     choices.append((due, window, direction, days))
+        # Identical repeats of the same lead time are one deadline, not competitors.
+        # Keep every duplicate rule in evidence so all citations remain available.
+        collapsed: list[tuple[date, _NoticeWindow, str, int]] = []
+        by_due: dict[date, int] = {}
+        for due, window, direction, days in choices:
+            if due in by_due:
+                idx = by_due[due]
+                prior_due, prior, prior_dir, prior_days = collapsed[idx]
+                seen = {fact.id for fact in (*prior.evidence, prior.rule)}
+                extras: list[Fact] = []
+                for fact in (window.rule, *window.evidence):
+                    if fact.id not in seen:
+                        seen.add(fact.id)
+                        extras.append(fact)
+                merged = _NoticeWindow(
+                    rule=prior.rule,
+                    first=prior.first,
+                    stop=prior.stop,
+                    evidence=(*prior.evidence, *extras),
+                )
+                collapsed[idx] = (prior_due, merged, prior_dir, prior_days)
+            else:
+                by_due[due] = len(collapsed)
+                collapsed.append((due, window, direction, days))
+        choices = collapsed
         if not choices and not unresolved and not any(window.covers(anniversary) for window in windows):
             continue
         assumption_id = None
