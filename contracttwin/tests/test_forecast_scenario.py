@@ -1487,3 +1487,132 @@ def test_ct06_baseline_bypass_calculated_against_previous_quarter_cannot_be_dete
         assert result.determination == "cannot_be_determined", phrase
         assert result.allowed_reduction_units is None, phrase
         assert "baseline" in (result.reason or "").lower(), phrase
+
+
+def test_ct06_other_product_unsupported_baseline_does_not_block_selected_sku() -> None:
+    # Codex P2 5079449517: defer product-scoped unsupported baseline until the
+    # SKU-aware pass so NW-200 wording cannot withhold an NW-100 result.
+    dual = HARBORLINE_BASE.replace(
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty "
+        "percent (20%) without creating NCNR liability.",
+        "3.3 Flexibility. Customer may reduce the forecast for product NW-100 outside the Firm Period "
+        "by up to twenty percent (20%) without creating NCNR liability.\n\n"
+        "3.4 Alternate Flexibility. Customer may reduce the forecast for product NW-200 outside the "
+        "Firm Period by up to ten percent (10%) of the previous quarter's forecast without creating "
+        "NCNR liability.",
+    )
+    selected = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert selected.determination == "supported"
+    assert selected.status == "Within stated flexibility"
+    assert selected.flexibility_percent == "20"
+    assert selected.allowed_reduction_units == "2000"
+    assert selected.reason is None
+
+    other = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-200",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert other.determination == "cannot_be_determined"
+    assert other.allowed_reduction_units is None
+    assert "baseline" in (other.reason or "").lower()
+
+
+def test_ct06_other_product_unsupported_firm_period_does_not_block_selected_sku() -> None:
+    # Codex P2 5079449517: product-scoped unsupported Firm Period wording waits
+    # for the SKU-aware pass.
+    dual = HARBORLINE_BASE.replace(
+        "3.1 Firm Period. The first ninety (90) days of each rolling forecast are "
+        "non-cancellable and non-returnable (NCNR).",
+        "3.1 Firm Period. For product NW-100, the first ninety (90) days of each rolling forecast "
+        "are non-cancellable and non-returnable (NCNR).\n\n"
+        "3.4 Firm Period NW-200. For product NW-200, the Firm Period is one hundred twenty (120) "
+        "days from receipt of each rolling forecast and is non-cancellable and non-returnable "
+        "(NCNR).",
+    ).replace(
+        '"Firm Period" means the first ninety (90) days of the then-current rolling forecast.',
+        '"Firm Period" means, for product NW-100, the first ninety (90) days of the then-current '
+        "rolling forecast.",
+    )
+    selected = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert selected.determination == "supported"
+    assert selected.status == "Within stated flexibility"
+    assert selected.firm_period_days == 90
+    assert selected.allowed_reduction_units == "2000"
+    assert selected.reason is None
+
+    other = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-200",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert other.determination == "cannot_be_determined"
+    assert other.firm_period_days is None
+    assert "supported clause shape" in (other.reason or "")
+
+
+def test_ct06_following_sentence_valuation_based_on_does_not_reject_grant() -> None:
+    # Codex P2 5079449523 / regression vs main: a following sentence's "based on"
+    # valuation is not the reduction percentage's baseline.
+    with_valuation = HARBORLINE_BASE.replace(
+        "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.",
+        "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability. Finished goods are valued based on the contract price.",
+    )
+    result = run_forecast_scenario(
+        _base_only(with_valuation),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "supported"
+    assert result.status == "Within stated flexibility"
+    assert result.flexibility_percent == "20"
+    assert result.allowed_reduction_units == "2000"
+    assert result.reason is None
+
+
+def test_ct06_reduction_grant_baseline_variants_still_withhold() -> None:
+    # Same grant-sentence baseline checks must still fail closed inside the grant.
+    cases = (
+        "based on the prior quarter's forecast",
+        "of the rolling 12-month forecast",
+        "measured against the annual plan",
+        "of the forecast issued in the previous quarter",
+        "calculated against the previous quarter's forecast",
+    )
+    for phrase in cases:
+        other = HARBORLINE_BASE.replace(
+            "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+            "without creating NCNR liability.",
+            "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+            f"{phrase} without creating NCNR liability.",
+        )
+        result = run_forecast_scenario(
+            _base_only(other),
+            product="NW-100",
+            forecast_units=10_000,
+            proposed_reduction_units=1_500,
+            timing="outside_firm_period",
+        )
+        assert result.determination == "cannot_be_determined", phrase
+        assert result.allowed_reduction_units is None, phrase
+        assert "baseline" in (result.reason or "").lower(), phrase

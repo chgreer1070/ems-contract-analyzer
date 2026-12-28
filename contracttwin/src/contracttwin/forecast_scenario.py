@@ -648,8 +648,14 @@ def _eligible_flexibility(
                 "The cited reduction percentage is stated against a forecast baseline that is not "
                 "the current scenario forecast, so the reduction cannot be determined."
             )
-            # An applicable grant whose denominator cannot be evaluated must
-            # withhold determination even if another grant would otherwise bind.
+            if sku is None:
+                named = {match.group(1) for match in _NAMED_PRODUCT.finditer(quote)}
+                if named:
+                    # Product-scoped unsupported baseline waits for the SKU-aware
+                    # pass so another product's wording cannot block existence.
+                    continue
+            # An applicable (or agreement-wide) grant whose denominator cannot be
+            # evaluated must withhold even if another grant would otherwise bind.
             return None, rejected_reason
         eligible.append(fact)
 
@@ -788,6 +794,10 @@ def _eligible_firm_period(
             shape_rejected = True
             continue
         if _FIRM_PERIOD_MENTION.search(quote):
+            if sku is None and named:
+                # Product-scoped unsupported Firm Period waits for the SKU-aware
+                # pass so another product's wording cannot block existence.
+                continue
             # Unsupported but applicable Firm Period wording must not be dropped
             # in favor of a remaining supported shape.
             unsupported_firm_statement = True
@@ -1521,20 +1531,37 @@ def _supported_firm_period_shape(text: str) -> bool:
     )
 
 
+def _reduction_grant_sentence_tail(tail: str) -> str:
+    """Keep only the grant sentence after the bound percent.
+
+    Following sentences (for example a finished-goods valuation line) are not
+    part of the reduction percentage's baseline.
+    """
+
+    sentence_end = re.search(r"[.!?]\s+(?=[\"'A-Z])", tail)
+    if sentence_end is not None:
+        return tail[: sentence_end.start() + 1]
+    paragraph_end = re.search(r"\n\n", tail)
+    if paragraph_end is not None:
+        return tail[: paragraph_end.start()]
+    return tail
+
+
 def _supported_baseline_tail(tail: str) -> bool:
     """True when a post-percent tail is unadorned or an allowed current-forecast baseline."""
 
-    connective = _BASELINE_CONNECTIVE.match(tail)
+    grant_tail = _reduction_grant_sentence_tail(tail)
+    connective = _BASELINE_CONNECTIVE.match(grant_tail)
     if connective is None:
         # Unadorned grant. A later calculated/based/measured phrase still fails closed
-        # if it names a non-current baseline on this same tail.
+        # if it modifies this same grant sentence (not a following sentence).
         later = re.search(
             r"\b(?:calculated\s+against|based\s+on|measured\s+against)\b",
-            tail,
+            grant_tail,
             re.IGNORECASE,
         )
         return later is None
-    body = tail[connective.end() :].strip()
+    body = grant_tail[connective.end() :].strip()
     qualifier = _SUPPORTED_REDUCTION_BASELINE.match(body)
     if qualifier is None:
         return False

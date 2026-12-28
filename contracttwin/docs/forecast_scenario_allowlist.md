@@ -57,6 +57,14 @@ Withhold:
 - Supplier-side, negated, upside-only, unit-only, or unbound percents
 
 Clauses scoped only to another product are ignored for the selected product.
+Unsupported baseline or Firm Period wording on another product does not withhold a
+supported result for the selected product; the same unsupported wording still
+withholds when it applies to the selected product or is agreement-wide.
+
+Baseline phrases (`of` / `calculated against` / `based on` / `measured against`)
+are judged only inside the reduction-grant sentence. A following sentence such as
+`Finished goods are valued based on the contract price.` is not treated as the
+percentage's denominator.
 
 ## 3. E&O inventory clause
 
