@@ -178,7 +178,7 @@ try {
 
  // CT-05: forecast scenario clears when inputs change; a late response cannot restore it.
  await page.getByTestId('matter-reading-forecast-scenario').waitFor();
- await page.getByTestId('forecast-scenario-product').selectOption('NW-100');
+ await page.getByTestId('forecast-scenario-product').fill('NW-100');
  await page.getByTestId('forecast-scenario-forecast').fill('10000');
  await page.getByTestId('forecast-scenario-reduction').fill('1500');
  await page.getByTestId('forecast-scenario-timing').selectOption('outside_firm_period');

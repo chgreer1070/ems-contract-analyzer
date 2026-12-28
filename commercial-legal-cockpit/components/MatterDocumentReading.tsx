@@ -223,13 +223,21 @@ function needsTypedQuarterEndInput(deadlines: ReadingDeadline[]): boolean {
   return hasUndatedNamedRule && !hasDatedEo;
 }
 
-function namedProductsFromReading(facts: ReadingFact[]): string[] {
+function namedProductsFromReading(
+  facts: ReadingFact[],
+  options?: { requireUnitPrice?: boolean },
+): string[] {
+  const requireUnitPrice = options?.requireUnitPrice === true;
   const products = new Set<string>();
   for (const fact of facts) {
     const sku = fact.attributes?.sku;
-    if (typeof sku === "string" && sku.trim() && fact.attributes?.unit_price != null) {
-      products.add(sku.trim());
+    if (typeof sku !== "string" || !sku.trim()) {
+      continue;
     }
+    if (requireUnitPrice && fact.attributes?.unit_price == null) {
+      continue;
+    }
+    products.add(sku.trim());
   }
   return [...products].sort();
 }
@@ -423,20 +431,22 @@ function ForecastReductionScenarioSection({
       <div style={{ display: "grid", gap: 8, maxWidth: 420 }}>
         <label style={{ fontSize: 13, fontWeight: 700 }}>
           Product
-          <select
+          <input
             data-testid="forecast-scenario-product"
-            disabled={products.length === 0}
+            list="forecast-scenario-product-options"
+            type="text"
+            placeholder={products.length === 0 ? "Enter a product (for example NW-100)" : "Choose or enter a product"}
             value={product}
             onChange={(event) => onProductChange(event.target.value)}
             style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
-          >
-            <option value="">{products.length === 0 ? "No named product price in this reading" : "Choose a product"}</option>
-            {products.map((sku) => (
-              <option key={sku} value={sku}>
-                {sku}
-              </option>
-            ))}
-          </select>
+          />
+          {products.length > 0 ? (
+            <datalist id="forecast-scenario-product-options">
+              {products.map((sku) => (
+                <option key={sku} value={sku} />
+              ))}
+            </datalist>
+          ) : null}
         </label>
         <label style={{ fontSize: 13, fontWeight: 700 }}>
           Forecast units
@@ -1173,7 +1183,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
             </button>
             {saveNote ? <p data-testid="reading-snapshot-saved">{saveNote}</p> : null}
             <PriceIncreaseScenarioSection
-              products={namedProductsFromReading(reading.facts)}
+              products={namedProductsFromReading(reading.facts, { requireUnitPrice: true })}
               product={priceProduct}
               proposedIncrease={priceIncrease}
               quantity={priceQuantity}
@@ -1195,7 +1205,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
               onSubmit={() => void checkPriceScenario()}
             />
             <ForecastReductionScenarioSection
-              products={namedProductsFromReading(reading.facts)}
+              products={namedProductsFromReading(reading.facts, { requireUnitPrice: false })}
               product={forecastProduct}
               forecastUnits={forecastUnits}
               proposedReduction={forecastReduction}

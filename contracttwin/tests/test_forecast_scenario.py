@@ -539,6 +539,76 @@ def test_ct05_product_scoped_flexibility_does_not_apply_to_other_sku() -> None:
     assert agreement_wide.allowed_reduction_units == "2000"
 
 
+def test_ct05_negated_flexibility_does_not_grant_allowance() -> None:
+    prohibited = HARBORLINE_BASE.replace("Customer may reduce", "Customer may not reduce")
+    result = run_forecast_scenario(
+        _base_only(prohibited),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.forecast_revenue_removed is None
+    assert "affirmatively grant" in (result.reason or "")
+
+
+def test_ct05_unapplied_eo_amendment_withholds_inventory_value() -> None:
+    unapplied_eo = (
+        'This Amendment No. 6 is entered into as of June 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. Section 4.1 of the Agreement is amended by removing liability for unique materials "
+        "and finished goods.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    result = run_forecast_scenario(
+        _with_amendment(unapplied_eo, "Amendment No. 6"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.allowed_reduction_units == "2000"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.eo_trigger_met is False
+    assert result.combined_eo_value is None
+    assert result.unique_materials_value is None
+    assert result.finished_goods_value is None
+    assert result.eo_withheld_reason is not None
+    assert "was not applied" in result.eo_withheld_reason
+    assert "E&O inventory value cannot be determined" in result.eo_withheld_reason
+
+
+def test_ct05_per_product_flexibility_clauses_resolve_for_selected_sku() -> None:
+    dual = HARBORLINE_BASE.replace(
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.",
+        "3.3 Flexibility. Customer may reduce the forecast for product NW-100 outside the Firm Period by up to "
+        "twenty percent (20%) without creating NCNR liability.\n\n"
+        "3.4 Alternate Flexibility. Customer may reduce the forecast for product NW-200 outside the Firm Period "
+        "by up to ten percent (10%) without creating NCNR liability.",
+    )
+    result = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "supported"
+    assert result.status == "Within stated flexibility"
+    assert result.flexibility_percent == "20"
+    assert result.allowed_reduction_units == "2000"
+    assert result.flexibility_citation is not None
+    assert result.flexibility_citation.section == "3.3"
+
+
 def test_ct05_zero_inventory_counts_as_supplied_for_combined() -> None:
     result = run_forecast_scenario(
         _with_amendment(HARBORLINE_AMENDMENT),

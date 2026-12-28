@@ -49,6 +49,20 @@ _COST_SCALE = Decimal("0.01")
 _DOWNSIDE = re.compile(r"\breduc(?:e|es|ed|ing|tion)?\b", re.IGNORECASE)
 _OUTSIDE_FIRM = re.compile(r"\boutside\s+the\s+firm\s+period\b", re.IGNORECASE)
 _UPSIDE_ONLY = re.compile(r"\bupside\b|\bincrease\b|\babove\s+the\b", re.IGNORECASE)
+_AFFIRMATIVE_REDUCE = re.compile(
+    r"\b(?:may|can|shall\s+be\s+(?:entitled|permitted)\s+to|"
+    r"is\s+(?:entitled|permitted|allowed)\s+to|"
+    r"has\s+(?:the\s+)?right\s+to)\s+reduce\b",
+    re.IGNORECASE,
+)
+_NEGATED_REDUCE = re.compile(
+    r"\b(?:may\s+not|shall\s+not|cannot|can\s+not|must\s+not|will\s+not|"
+    r"is\s+not\s+(?:permitted|entitled|allowed)\s+to|"
+    r"not\s+permitted\s+to|"
+    r"no\s+right\s+to|"
+    r"prohibited\s+from)\s+reduc(?:e|ing)\b",
+    re.IGNORECASE,
+)
 _CONDITIONAL_FLEX = re.compile(
     r"\bunless\b|\bprovided\s+that\b|\bexcept\s+(?:when|if|that|as)\b|"
     r"\bsubject\s+to\s+(?:the\s+)?(?:manufacturer|customer|buyer|purchaser)\b|"
@@ -62,6 +76,11 @@ _UNAPPLIED_AMENDMENT = re.compile(r"\bwas not applied(?: in full)?\b", re.IGNORE
 _FLEX_OR_FORECAST_CHANGE = re.compile(
     r"\b(?:section\s+3\.3|flexibility|forecast\s+schedule|firm\s+period|"
     r"ncnr|forecast)\b",
+    re.IGNORECASE,
+)
+_EO_OR_LIABILITY_CHANGE = re.compile(
+    r"\b(?:section\s+4\.1|e\s*&\s*o|excess\s+and\s+obsolete|"
+    r"unique\s+materials|finished\s+goods|liability\s+for)\b",
     re.IGNORECASE,
 )
 _FORECAST_SCHEDULE_LINE = re.compile(
@@ -392,6 +411,7 @@ def _eligible_flexibility(
 
     eligible: list[Fact] = []
     scoped_away = False
+    rejected_reason: str | None = None
     for fact in candidates:
         quote = _clause_text(fact, document_texts) or _primary_quote(fact)
         if not quote:
@@ -402,6 +422,12 @@ def _eligible_flexibility(
         if _UPSIDE_ONLY.search(quote) and not _DOWNSIDE.search(quote):
             continue
         if not _DOWNSIDE.search(quote) or not _OUTSIDE_FIRM.search(quote):
+            continue
+        if _NEGATED_REDUCE.search(quote) or not _AFFIRMATIVE_REDUCE.search(quote):
+            rejected_reason = (
+                "The cited forecast-flexibility clause does not affirmatively grant a right to reduce "
+                "the forecast, so the reduction cannot be determined."
+            )
             continue
         if _CONDITIONAL_FLEX.search(quote):
             return (
@@ -424,10 +450,17 @@ def _eligible_flexibility(
             )
         return (
             None,
-            "No operative downside forecast-reduction flexibility outside the Firm Period was found, "
-            "so the reduction cannot be determined.",
+            rejected_reason
+            or (
+                "No operative downside forecast-reduction flexibility outside the Firm Period was found, "
+                "so the reduction cannot be determined."
+            ),
         )
     if len(eligible) != 1:
+        if sku is None:
+            # Existence check only. Uniqueness waits for the product-aware pass so
+            # separate per-product flexibility clauses are not rejected early.
+            return eligible[0], ""
         return (
             None,
             "More than one operative downside forecast-reduction flexibility applies, "
@@ -468,6 +501,9 @@ def _eligible_firm_period(facts: list[Fact]) -> tuple[Fact | None, int | None, s
 
 
 def _eligible_eo_clause(analysis: AgreementAnalysis, document_texts: list[str]):
+    stale_eo = _unapplied_eo_reason(analysis.warnings)
+    if stale_eo is not None:
+        return None, stale_eo
     matches = []
     rejected_reason: str | None = None
     for section in analysis.operative_sections:
@@ -602,6 +638,16 @@ def _unapplied_flexibility_reason(warnings: list[str]) -> str | None:
             return (
                 "An amendment that changes Section 3.3 or the forecast schedule was not applied, "
                 "so the reduction cannot be determined."
+            )
+    return None
+
+
+def _unapplied_eo_reason(warnings: list[str]) -> str | None:
+    for warning in warnings:
+        if _UNAPPLIED_AMENDMENT.search(warning) and _EO_OR_LIABILITY_CHANGE.search(warning):
+            return (
+                "An amendment that changes Section 4.1 or E&O liability was not applied, "
+                "so E&O inventory value cannot be determined."
             )
     return None
 

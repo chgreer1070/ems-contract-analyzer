@@ -1212,7 +1212,7 @@ test("CT-05 forecast reduction scenario shows Harborline within/exceeds flexibil
   await page.getByTestId("reading-base").selectOption(msaDocId);
   await page.getByTestId("read-documents").click();
   await expect(page.getByTestId("matter-reading-forecast-scenario")).toBeVisible();
-  await page.getByTestId("forecast-scenario-product").selectOption("NW-100");
+  await page.getByTestId("forecast-scenario-product").fill("NW-100");
   await page.getByTestId("forecast-scenario-forecast").fill("10000");
   await page.getByTestId("forecast-scenario-reduction").fill("1500");
   await page.getByTestId("forecast-scenario-timing").selectOption("outside_firm_period");
@@ -1241,7 +1241,7 @@ test("CT-05 forecast reduction scenario shows Harborline within/exceeds flexibil
   // CT-05-AC2: base + Amendment No. 1, 10,000 / 3,000 exceeds with E&O
   await page.getByLabel("harborline_amendment_1.txt", { exact: true }).check();
   await page.getByTestId("read-documents").click();
-  await page.getByTestId("forecast-scenario-product").selectOption("NW-100");
+  await page.getByTestId("forecast-scenario-product").fill("NW-100");
   await page.getByTestId("forecast-scenario-forecast").fill("10000");
   await page.getByTestId("forecast-scenario-reduction").fill("3000");
   await page.getByTestId("forecast-scenario-timing").selectOption("outside_firm_period");

@@ -42,6 +42,15 @@ assert.doesNotMatch(panel, /Math\.(?:round|floor|ceil)|toFixed\(/);
 assert.doesNotMatch(panel, /forecastRevenueRemoved\s*[\+\-\*]/);
 assert.doesNotMatch(panel, /combinedEoValue\s*[\+\-\*]/);
 assert.match(panel, /Check a price increase[\s\S]*Check a forecast reduction[\s\S]*matter-reading-fact/);
+// Forecast product entry must work without an extracted unit price (free text + optional SKU list).
+assert.match(panel, /requireUnitPrice:\s*false/);
+assert.match(panel, /data-testid="forecast-scenario-product"/);
+assert.match(panel, /list="forecast-scenario-product-options"/);
+assert.match(panel, /Enter a product \(for example NW-100\)/);
+assert.doesNotMatch(
+  panel,
+  /data-testid="forecast-scenario-product"[\s\S]*?disabled=\{products\.length === 0\}/,
+);
 
 assert.deepEqual(
   parseForecastScenarioInputs({
