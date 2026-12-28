@@ -1394,3 +1394,51 @@ def test_ct06_purchase_window_with_firm_period_keyword_still_rejects_alone() -> 
     assert result.determination == "cannot_be_determined"
     assert result.firm_period_days is None
     assert "supported clause shape" in (result.reason or "")
+
+
+def test_ct06_unsupported_firm_period_statement_conflicts_with_supported_shape() -> None:
+    # Codex P2 on PR #56: do not drop an unsupported Firm Period duration that
+    # conflicts with a remaining supported definition.
+    conflicting = HARBORLINE_BASE.replace(
+        "3.1 Firm Period. The first ninety (90) days of each rolling forecast are "
+        "non-cancellable and non-returnable (NCNR).",
+        "3.1 Firm Period. The Firm Period is one hundred twenty (120) days from receipt of each "
+        "rolling forecast and is non-cancellable and non-returnable (NCNR).",
+    )
+    result = run_forecast_scenario(
+        _base_only(conflicting),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.firm_period_days is None
+    assert result.allowed_reduction_units is None
+    assert "supported clause shape" in (result.reason or "")
+
+
+def test_ct06_additional_unsupported_baseline_grant_withholds() -> None:
+    # Codex P2 on PR #56: an extra applicable grant with an unsupported denominator
+    # must withhold, not leave the original 20% grant as the only eligible clause.
+    dual = HARBORLINE_BASE.replace(
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty "
+        "percent (20%) without creating NCNR liability.",
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty "
+        "percent (20%) without creating NCNR liability.\n\n"
+        "3.4 Additional Flexibility. Customer may reduce the forecast outside the Firm Period by up "
+        "to ten percent (10%) of the previous quarter's forecast without creating NCNR liability.",
+    )
+    result = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.flexibility_percent is None
+    assert "baseline" in (result.reason or "").lower()

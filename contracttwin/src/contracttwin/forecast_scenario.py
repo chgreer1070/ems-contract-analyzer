@@ -226,6 +226,12 @@ _NCNR_PURCHASE = re.compile(
     r"\bncnr\s+purchase\b",
     re.IGNORECASE,
 )
+_NCNR_PURCHASE_DEADLINE = re.compile(
+    r"\bpurchase\b.{0,100}\b(?:within|after|of)\b|"
+    r"\b(?:within|after)\b.{0,40}\b(?:cancellation|termination)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_FIRM_PERIOD_MENTION = re.compile(r"\bfirm\s+period\b", re.IGNORECASE)
 _STANDARD_MATERIALS = re.compile(r"\bstandard\s+materials?\b", re.IGNORECASE)
 
 # Strict Firm Period duration allowlist. Extracted ncnr_days alone is not enough:
@@ -629,7 +635,9 @@ def _eligible_flexibility(
                 "The cited reduction percentage is stated against a forecast baseline that is not "
                 "the current scenario forecast, so the reduction cannot be determined."
             )
-            continue
+            # An applicable grant whose denominator cannot be evaluated must
+            # withhold determination even if another grant would otherwise bind.
+            return None, rejected_reason
         eligible.append(fact)
 
     if not eligible:
@@ -743,17 +751,13 @@ def _eligible_firm_period(
     applicable: list[Fact] = []
     scoped_away = False
     shape_rejected = False
+    unsupported_firm_statement = False
     for fact in candidates:
         if analysis is not None and document_texts is not None:
             by_id = texts_by_id or {}
             quote = _firm_period_evaluation_text(fact, analysis, document_texts, by_id)
         else:
             quote = _primary_quote(fact) or fact.statement
-        if not _supported_firm_period_shape(quote):
-            # Fail closed: NCNR purchase deadlines and other day counts that share
-            # the ncnr_days attribute are not Firm Period duration clauses.
-            shape_rejected = True
-            continue
         named = _firm_period_named_products(
             fact,
             analysis=analysis,
@@ -763,7 +767,27 @@ def _eligible_firm_period(
         if sku is not None and named and sku not in named:
             scoped_away = True
             continue
-        applicable.append(fact)
+        if _supported_firm_period_shape(quote):
+            applicable.append(fact)
+            continue
+        # Purchase deadlines share ncnr_days but are not Firm Period duration.
+        if _NCNR_PURCHASE.search(quote) or _NCNR_PURCHASE_DEADLINE.search(quote):
+            shape_rejected = True
+            continue
+        if _FIRM_PERIOD_MENTION.search(quote):
+            # Unsupported but applicable Firm Period wording must not be dropped
+            # in favor of a remaining supported shape.
+            unsupported_firm_statement = True
+            continue
+        shape_rejected = True
+
+    if unsupported_firm_statement:
+        return (
+            None,
+            None,
+            "An operative Firm Period statement is not in a supported clause shape, "
+            "so the reduction cannot be determined.",
+        )
 
     if sku is None:
         # Existence check: agreement-wide Firm Periods must agree. Product-scoped
