@@ -1260,7 +1260,8 @@ test("CT-05 forecast reduction scenario shows Harborline within/exceeds flexibil
   await expect(page.getByTestId("forecast-scenario-finished-value")).toHaveText("USD 4,960.00");
   await expect(page.getByTestId("forecast-scenario-combined-eo")).toHaveText("USD 9,460.00");
   await expect(page.getByTestId("forecast-scenario-standard-materials")).toHaveText("Standard materials: not calculated");
-  await expect(page.getByTestId("forecast-scenario-firm-quote")).toContainText("Amendment No. 1");
+  await expect(page.getByTestId("forecast-scenario-firm-quote")).toContainText("harborline_amendment_1.txt");
+  await expect(page.getByTestId("forecast-scenario-firm-quote")).toContainText("120");
   await saveVerifiedScreenshot("ct05-ac2-harborline-amendment-exceeds-eo.png");
 
   // CT-05-AC4(f): inside Firm Period on base + Amendment No. 1
