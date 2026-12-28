@@ -628,7 +628,7 @@ def test_ct05_negated_eo_liability_withholds_inventory_value() -> None:
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
     assert result.eo_withheld_reason is not None
-    assert "affirmatively assign liability" in result.eo_withheld_reason
+    assert "affirmatively assign customer liability" in result.eo_withheld_reason
 
 
 def test_ct05_product_scoped_eo_does_not_apply_to_other_sku() -> None:
@@ -794,7 +794,7 @@ def test_ct05_replacement_eo_heading_reads_amendment_body_not_base() -> None:
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
     assert result.eo_withheld_reason is not None
-    assert "affirmatively assign liability" in result.eo_withheld_reason
+    assert "affirmatively assign customer liability" in result.eo_withheld_reason
 
 
 def test_ct05_replacement_flexibility_next_line_restriction_cannot_be_determined() -> None:
@@ -957,3 +957,28 @@ def test_ct05_other_product_conditional_flex_does_not_block_selected_sku() -> No
     assert withheld.status is None
     assert withheld.allowed_reduction_units is None
     assert "conditional" in (withheld.reason or "").lower()
+
+
+def test_ct05_manufacturer_liable_eo_withholds_inventory_value() -> None:
+    manufacturer_liable = HARBORLINE_BASE.replace(
+        "4.1 E&O Liability. Customer shall be liable",
+        "4.1 E&O Liability. Manufacturer shall be liable",
+    )
+    result = run_forecast_scenario(
+        _base_only(manufacturer_liable),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.eo_trigger_met is False
+    assert result.combined_eo_value is None
+    assert result.unique_materials_value is None
+    assert result.finished_goods_value is None
+    assert result.eo_withheld_reason is not None
+    assert "affirmatively assign customer liability" in result.eo_withheld_reason

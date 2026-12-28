@@ -127,20 +127,30 @@ _CONDITIONAL_EO = re.compile(
     r"\b(?:manufacturer|customer|buyer)\s+consent\b",
     re.IGNORECASE,
 )
-_AFFIRMATIVE_EO_LIABILITY = re.compile(
-    r"\b(?:shall\s+be\s+liable|is\s+liable|"
+# Customer-side exposure only. Manufacturer/Supplier/Seller/Flex liability is not
+# treated as support for the customer forecast-reduction E&O scenario.
+_CUSTOMER_SIDE_PARTY = r"(?:the\s+)?(?:customer|buyer|purchaser)"
+_SUPPLIER_SIDE_PARTY = r"(?:the\s+)?(?:manufacturer|supplier|seller|flex|ems(?:\s+provider)?)"
+_EO_LIABILITY_VERB = (
+    r"(?:shall\s+be\s+liable|is\s+liable|"
     r"shall\s+be\s+responsible|is\s+responsible|"
     r"shall\s+(?:pay|reimburse|purchase)|"
-    r"is\s+obligated\s+to\s+(?:pay|reimburse|purchase))\b",
+    r"is\s+obligated\s+to\s+(?:pay|reimburse|purchase))"
+)
+_AFFIRMATIVE_EO_LIABILITY = re.compile(
+    rf"\b{_CUSTOMER_SIDE_PARTY}\s+{_EO_LIABILITY_VERB}\b",
+    re.IGNORECASE,
+)
+_SUPPLIER_EO_LIABILITY = re.compile(
+    rf"\b{_SUPPLIER_SIDE_PARTY}\s+{_EO_LIABILITY_VERB}\b",
     re.IGNORECASE,
 )
 _NEGATED_EO_LIABILITY = re.compile(
-    r"\b(?:shall\s+not\s+be\s+liable|is\s+not\s+liable|"
+    rf"\b{_CUSTOMER_SIDE_PARTY}\s+(?:shall\s+not\s+be\s+liable|is\s+not\s+liable|"
     r"shall\s+not\s+be\s+responsible|is\s+not\s+responsible|"
-    r"not\s+be\s+liable|not\s+be\s+responsible|"
-    r"no\s+liability|"
-    r"waives?\b[^\n.]{0,60}\bliability|"
-    r"not\s+obligated\s+to\s+(?:pay|reimburse|purchase))\b",
+    r"is\s+not\s+obligated\s+to\s+(?:pay|reimburse|purchase))\b|"
+    r"\b(?:no\s+liability|"
+    r"waives?\b[^\n.]{0,60}\bliability)\b",
     re.IGNORECASE,
 )
 _SECTION_BOUNDARY = re.compile(
@@ -569,10 +579,12 @@ def _eligible_eo_clause(
             and _FINISHED_AT_CONTRACT_PRICE.search(text)
         ):
             continue
-        if _NEGATED_EO_LIABILITY.search(text) or not _AFFIRMATIVE_EO_LIABILITY.search(text):
+        if _NEGATED_EO_LIABILITY.search(text) or _SUPPLIER_EO_LIABILITY.search(text) or (
+            not _AFFIRMATIVE_EO_LIABILITY.search(text)
+        ):
             rejected_reason = (
-                "The cited E&O clause does not affirmatively assign liability for unique materials "
-                "and finished goods, so E&O inventory value cannot be determined."
+                "The cited E&O clause does not affirmatively assign customer liability for unique "
+                "materials and finished goods, so E&O inventory value cannot be determined."
             )
             continue
         if _EO_WITHIN_FLEXIBILITY.search(text) or not _EO_OUTSIDE_FLEXIBILITY.search(text):
