@@ -339,7 +339,7 @@ def _date_warnings(base: PreparedDocument, amendments: list[PreparedDocument], f
             for fact in facts
             if fact.attributes.get("date_role") == "agreement_effective" and fact.operative
         ]
-        if cited and cited[0] != base.manifest_effective_date:
+        if len(set(cited)) == 1 and cited[0] != base.manifest_effective_date:
             warnings.append(
                 "The effective date typed in with the file does not match the effective date written in the agreement. The written date was used."
             )

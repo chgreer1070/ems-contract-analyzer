@@ -135,6 +135,8 @@ Cross-references are read from the resulting clause. Each reference keeps its pr
 
 For annual price notices, each section version is tested on its own candidate due date. The written amendment date starts the new version and ends the prior version that day. Prior deadlines stay in the calendar with `operative=false` when their source rule has been superseded. A transition that gives two possible deadlines or none requires review. The anniversary can still be shown, but the notice is undated. This convention assumes prospective amendments. Review any express retroactivity or special transition language separately.
 
+Engine 0.2.6 distinguishes competing deadlines from gaps and evaluates before and after rules together. Multiple substitutions in one amendment have a single effective instant. Review calculated dates beyond term end for survival or renewal. The optional typed_quarter_end_eligible field identifies recurring obligations independently of other stated dates.
+
 A change is left unapplied, with a warning that says "was not applied" and why, when the section is not in the agreement as amended so far, the old words are missing or appear more than once, the old and new words cannot be told apart, or the instruction does not name both. A change to a schedule, exhibit, annex, appendix, or attachment is not applied yet and is warned the same way. A section deleted without replacement ("Section 2.1 is deleted in its entirety.") is not applied either, and neither is a change that spans a line break. In each case the earlier text stays in force.
 
 ## Quote check

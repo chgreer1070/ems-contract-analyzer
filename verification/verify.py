@@ -27,10 +27,12 @@ def main():
     os.environ.pop("CONTRACTTWIN_LLM_API_KEY", None)
     sys.path.insert(0, str(ROOT / "contracttwin/src"))
 
+    import amendment_checks
     import deadline_checks
     import eo_checks
     import pricing_checks
     import projection_checks
+    import window_checks
 
     import contracttwin
 
@@ -41,7 +43,9 @@ def main():
         (eo_checks, (3, 1, 13)),
         (pricing_checks, (5, 1, 19)),
         (deadline_checks, (4, 2, 19)),
-        (projection_checks, (0, 0, 5)),
+        (projection_checks, (0, 0, 7)),
+        (window_checks, (0, 0, 14)),
+        (amendment_checks, (0, 0, 13)),
     ):
         cases = module.run()
         counts = Counter(case["kind"] for case in cases)

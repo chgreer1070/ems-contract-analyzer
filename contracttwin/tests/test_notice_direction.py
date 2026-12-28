@@ -195,6 +195,63 @@ The initial term continues until December 31, 2025.
     assert len({entry.id for entry in result.calendar}) == len(result.calendar)
 
 
+def test_repeated_identical_anniversary_notices_keep_one_deadline_per_year() -> None:
+    """Codex P2 on PR #50: duplicate same-party lead times are one deadline, not competitors."""
+    text = """This Agreement is entered into as of January 15, 2024 (the "Effective Date").
+The initial term continues until January 15, 2027.
+
+1. Pricing
+
+1.3 Price Notice. Manufacturer shall give written notice ten (10) days before each anniversary of the Effective Date. Manufacturer shall give written notice ten (10) days before each anniversary of the Effective Date.
+"""
+    result = analyze(AnalysisRequest("Repeated identical anniversary", text, []))
+    rules = [fact for fact in result.facts if fact.attributes.get("notice_days_before_anniversary") == 10]
+    assert len(rules) == 2
+    notices = [
+        entry for entry in result.calendar
+        if entry.description.startswith("Price-adjustment notice")
+    ]
+    assert sorted(entry.date for entry in notices) == ["2025-01-05", "2026-01-05", "2027-01-05"]
+    assert not any(
+        entry.date is None and "More than one deadline" in (entry.basis or "")
+        for entry in result.calendar
+    )
+    for entry in notices:
+        assert all(rule.id in entry.depends_on for rule in rules)
+
+
+def test_anniversary_notice_is_not_overridden_by_later_invoice_wording() -> None:
+    """Codex P2 on PR #50: distant invoice wording must not reclassify anniversary notice."""
+    text = """This Agreement is entered into as of January 15, 2024 (the "Effective Date").
+The initial term continues until January 15, 2027.
+
+1. Pricing
+
+1.1 Payment. Customer shall pay each undisputed invoice within thirty (30) days after the invoice date.
+1.3 Price Notice. Manufacturer shall give written notice ten (10) days before each anniversary of the Effective Date to propose an annual adjustment to the prices for products supplied under this Agreement, with any agreed adjustment reflected in the next invoice.
+"""
+    result = analyze(AnalysisRequest("Anniversary with invoice mention", text, []))
+    assert {
+        fact.attributes["notice_days_before_anniversary"]
+        for fact in result.facts
+        if "notice_days_before_anniversary" in fact.attributes
+    } == {10}
+    assert {
+        fact.attributes["net_days"]
+        for fact in result.facts
+        if fact.operative and "net_days" in fact.attributes
+    } == {30}
+    assert not any(
+        fact.operative and fact.attributes.get("net_days") == 10
+        for fact in result.facts
+    )
+    notices = [
+        entry for entry in result.calendar
+        if entry.description.startswith("Price-adjustment notice")
+    ]
+    assert sorted(entry.date for entry in notices) == ["2025-01-05", "2026-01-05", "2027-01-05"]
+
+
 def test_recurring_quarter_notice_keeps_the_undated_reason() -> None:
     result = _read(
         "Customer shall give E&O notice fifteen (15) business days after the end of the calendar quarter."

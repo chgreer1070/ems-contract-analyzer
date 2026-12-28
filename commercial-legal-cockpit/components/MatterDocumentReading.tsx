@@ -72,6 +72,7 @@ type ReadingCalendarEntry = {
   date: string | null;
   operative: boolean;
   basis: string;
+  typed_quarter_end_eligible?: boolean | null;
   depends_on: string[];
   citations: ReadingFact["citations"];
 };
@@ -176,6 +177,9 @@ function deadlineKindLabel(kind: ReadingDeadline["kind"]): string {
 function needsTypedQuarterEndInput(deadlines: ReadingDeadline[]): boolean {
   const eo = deadlines.filter((item) => item.domain === "excess_and_obsolete" && item.operative);
   if (eo.length === 0) return false;
+  if (eo.some((item) => typeof item.typed_quarter_end_eligible === "boolean")) {
+    return eo.some((item) => item.date === null && item.kind === "fact" && item.typed_quarter_end_eligible === true);
+  }
   const hasDatedEo = eo.some((item) => item.date !== null);
   const hasUndatedNamedRule = eo.some(
     (item) => item.date === null && item.basis.includes("does not list every quarter-end"),

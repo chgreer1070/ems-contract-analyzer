@@ -54,6 +54,7 @@ export type ContractTwinCalendarEntry = {
   date: string | null;
   operative: boolean;
   basis: string;
+  typed_quarter_end_eligible?: boolean | null;
   depends_on: string[];
   citations: ContractTwinCitation[];
 };

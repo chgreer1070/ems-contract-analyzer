@@ -478,7 +478,8 @@ def _days(line: str, version: SectionVersion, warnings: list[str]) -> list[Candi
                 attributes["notice_party"] = party[1].casefold()
         if key == "notice_days":
             attributes.update(period_anchor(line, match))
-        if key == "notice_days_before_anniversary" and not historical:
+        if key in ("notice_days_before_anniversary", "notice_days_after_anniversary",
+                   "notice_days_unresolved_anniversary") and not historical:
             # A version can inherit an unchanged line from a different document.
             # Its lifetime belongs to the section, not to the first citation.
             attributes["notice_version"] = version.document_id
@@ -672,24 +673,43 @@ def _date_fact(line: str, document_id: str, document_name: str, role: str, secti
     )
 
 
+def _anniversary_notice_key(line: str, end: int) -> tuple[str, str]:
+    direction = re.match(
+        r"\s+(before|prior to|after|following)\s+(?:each|every) (?:annual )?anniversary of (?:the )?effective date\b",
+        line[end:], re.I,
+    )
+    if not direction:
+        return "notice", "notice_days_unresolved_anniversary"
+    tail = _NOTICE_BOUNDARY.split(line[end + direction.end():], maxsplit=1)[0]
+    if re.match(r"\s*,?\s*(?:or|whichever|unless|except)\b", tail, re.I):
+        return "notice", "notice_days_unresolved_anniversary"
+    if direction[1].lower() in ("after", "following"):
+        return "notice", "notice_days_after_anniversary"
+    return "notice", "notice_days_before_anniversary"
+
+
 def _day_key(line: str, unit: str, start: int, end: int) -> tuple[str, str | None]:
-    window = line[max(0, start - 80) : min(len(line), end + 80)].lower()
+    # Keep payment-term cues local to the count. Expanding the window for a
+    # distant anniversary trigger must not let a later "invoice" reclassify it.
+    local = line[max(0, start - 80) : min(len(line), end + 80)].lower()
+    window = local
+    left = _NOTICE_BOUNDARY.split(line[:end])[-1]
+    right = _NOTICE_BOUNDARY.split(line[end:], maxsplit=1)[0]
+    anniversary_scope = "notice" in left.lower() and "anniversary" in right.lower()
+    if anniversary_scope:
+        window = (left + right).lower()
     if unit == "business days" and "notice" in window:
         return "notice", "notice_business_days"
-    if unit == "days" and ("invoice" in window or re.search(r"\bnet\b", window)):
+    # A directly matched anniversary trigger outranks invoice/net wording in the
+    # same obligation, including when that wording sits near the day count.
+    if anniversary_scope and unit == "days":
+        return _anniversary_notice_key(line, end)
+    if unit == "days" and ("invoice" in local or re.search(r"\bnet\b", local)):
         return "pricing", "net_days"
     if "non-cancellable" in window or "ncnr" in window or "firm period" in window:
         return "ncnr", "ncnr_days"
     if "notice" in window and unit == "days" and "anniversary" in window:
-        direction = re.match(
-            r"\s+(before|prior to|after|following)\s+(?:each|every) (?:annual )?anniversary of (?:the )?effective date\b",
-            line[end:], re.I,
-        )
-        if not direction:
-            return "notice", "notice_days_unresolved_anniversary"
-        if direction[1].lower() in ("after", "following"):
-            return "notice", "notice_days_after_anniversary"
-        return "notice", "notice_days_before_anniversary"
+        return _anniversary_notice_key(line, end)
     if "notice" in window and unit == "days":
         return "notice", "notice_days"
     if "standard materials" in window:
