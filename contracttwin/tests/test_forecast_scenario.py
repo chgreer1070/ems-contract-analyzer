@@ -1347,6 +1347,7 @@ def test_ct06_supported_current_forecast_baseline_still_binds() -> None:
         "of the submitted forecast",
         "of the rolling forecast",
         "of the then-current forecast",
+        "of the then-current rolling forecast",
         "of the forecast",
     )
     for baseline in cases:
@@ -1442,3 +1443,47 @@ def test_ct06_additional_unsupported_baseline_grant_withholds() -> None:
     assert result.allowed_reduction_units is None
     assert result.flexibility_percent is None
     assert "baseline" in (result.reason or "").lower()
+
+
+def test_ct06_baseline_bypass_issued_previous_quarter_cannot_be_determined() -> None:
+    bypass = HARBORLINE_BASE.replace(
+        "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.",
+        "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "of the forecast issued in the previous quarter without creating NCNR liability.",
+    )
+    result = run_forecast_scenario(
+        _base_only(bypass),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.allowed_reduction_units is None
+    assert "baseline" in (result.reason or "").lower()
+
+
+def test_ct06_baseline_bypass_calculated_against_previous_quarter_cannot_be_determined() -> None:
+    cases = (
+        "calculated against the previous quarter's forecast",
+        "based on the previous quarter's forecast",
+        "measured against the previous quarter's forecast",
+    )
+    for phrase in cases:
+        bypass = HARBORLINE_BASE.replace(
+            "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+            "without creating NCNR liability.",
+            "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+            f"{phrase} without creating NCNR liability.",
+        )
+        result = run_forecast_scenario(
+            _base_only(bypass),
+            product="NW-100",
+            forecast_units=10_000,
+            proposed_reduction_units=1_500,
+            timing="outside_firm_period",
+        )
+        assert result.determination == "cannot_be_determined", phrase
+        assert result.allowed_reduction_units is None, phrase
+        assert "baseline" in (result.reason or "").lower(), phrase

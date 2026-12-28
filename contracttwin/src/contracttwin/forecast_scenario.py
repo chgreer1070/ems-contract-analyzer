@@ -260,13 +260,26 @@ _SUPPORTED_FIRM_PERIOD_OPERATIVE = re.compile(
 )
 
 # Reduction % may only apply to the scenario forecast when unadorned or when the
-# denominator explicitly names the current / submitted / rolling forecast.
-_OF_PERCENT_BASELINE = re.compile(
-    r"\s+of\s+(?:the\s+)?(?P<body>[^\n.;]{1,100})",
+# denominator is an allowed current-forecast qualifier followed immediately by
+# clause punctuation or "without ...". Trailing modifiers and calculated/based/
+# measured-against phrases fail closed.
+_BASELINE_CONNECTIVE = re.compile(
+    r"^\s+(?:of|calculated\s+against|based\s+on|measured\s+against)\s+(?:the\s+)?",
     re.IGNORECASE,
 )
 _SUPPORTED_REDUCTION_BASELINE = re.compile(
-    r"^(?:(?:current|submitted|then[\s-]?current|rolling)\s+)*forecast\b",
+    r"^(?:"
+    r"then[\s-]?current\s+rolling\s+forecast|"
+    r"then[\s-]?current\s+forecast|"
+    r"current\s+forecast|"
+    r"submitted\s+forecast|"
+    r"rolling\s+forecast|"
+    r"forecast"
+    r")\b",
+    re.IGNORECASE,
+)
+_BASELINE_TRAILER = re.compile(
+    r"^\s*(?:$|[.,;:]|without\b)",
     re.IGNORECASE,
 )
 
@@ -1508,12 +1521,34 @@ def _supported_firm_period_shape(text: str) -> bool:
     )
 
 
+def _supported_baseline_tail(tail: str) -> bool:
+    """True when a post-percent tail is unadorned or an allowed current-forecast baseline."""
+
+    connective = _BASELINE_CONNECTIVE.match(tail)
+    if connective is None:
+        # Unadorned grant. A later calculated/based/measured phrase still fails closed
+        # if it names a non-current baseline on this same tail.
+        later = re.search(
+            r"\b(?:calculated\s+against|based\s+on|measured\s+against)\b",
+            tail,
+            re.IGNORECASE,
+        )
+        return later is None
+    body = tail[connective.end() :].strip()
+    qualifier = _SUPPORTED_REDUCTION_BASELINE.match(body)
+    if qualifier is None:
+        return False
+    return bool(_BASELINE_TRAILER.match(body[qualifier.end() :]))
+
+
 def _reduction_percent_uses_supported_baseline(text: str, percent: str) -> bool:
     """True when every binding of this percent uses the scenario forecast (or none).
 
-    Unadorned grants (`by up to 20%`) and denominators that name the current /
-    submitted / rolling / then-current forecast are supported. Any other
-    `of …` baseline (previous quarter, prior month, annual baseline, etc.) fails closed.
+    Unadorned grants (`by up to 20%`) are supported. An `of` / `calculated against` /
+    `based on` / `measured against` denominator must name the forecast, current
+    forecast, submitted forecast, rolling forecast, then-current forecast, or
+    then-current rolling forecast, and that qualifier must be followed immediately
+    by clause punctuation or `without ...`. Extra trailing modifiers fail closed.
     """
 
     saw_binding = False
@@ -1523,11 +1558,7 @@ def _reduction_percent_uses_supported_baseline(text: str, percent: str) -> bool:
             if value != percent:
                 continue
             saw_binding = True
-            baseline = _OF_PERCENT_BASELINE.match(text[match.end() :])
-            if baseline is None:
-                continue
-            body = baseline.group("body").strip()
-            if not _SUPPORTED_REDUCTION_BASELINE.match(body):
+            if not _supported_baseline_tail(text[match.end() :]):
                 return False
     return saw_binding
 
