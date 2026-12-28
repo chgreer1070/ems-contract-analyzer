@@ -194,36 +194,21 @@ def create_app() -> FastAPI:
 
         form_key = (agreement_key or "").strip() or None
         try:
-            parsed = parse_obligations_csv(csv_bytes, form_agreement_key=form_key)
-            analysis = build_analysis_from_obligations_csv(
-                parsed,
-                source_text=source_text,
-                source_filename=source.filename,
+            stored, import_result = await run_in_threadpool(
+                _import_obligations_csv,
+                csv_bytes,
+                source_text,
+                source.filename,
+                form_key,
+                actor,
             )
         except ObligationsCsvError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from exc
-
-        repository = get_repository()
-        prior = {item.analysis_id for item in repository.versions(parsed.agreement_key)}
-        try:
-            stored = repository.save(analysis, parsed.agreement_key)
-        except sqlite3.IntegrityError:
-            try:
-                stored = repository.save(analysis, parsed.agreement_key)
-            except sqlite3.IntegrityError as exc:
-                raise HTTPException(
-                    status_code=409,
-                    detail="A concurrent write blocked storing this obligations CSV import.",
-                ) from exc
-        import_result = "reused" if stored.analysis_id in prior else "created"
-        action = "reading.reused" if import_result == "reused" else "reading.created"
-        repository.append_audit(
-            actor,
-            action,
-            stored.agreement_key,
-            stored.analysis_id,
-            f"Version {stored.version} of the obligations CSV reading.",
-        )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="A concurrent write blocked storing this obligations CSV import.",
+            ) from exc
         response.headers["X-Import-Result"] = import_result
         return stored
 
@@ -320,6 +305,39 @@ def clear_store() -> None:
         os.remove(path)
     _repository = None
     _repository_path = None
+
+
+def _import_obligations_csv(
+    csv_bytes: bytes,
+    source_text: str,
+    source_filename: str | None,
+    form_agreement_key: str | None,
+    actor: str,
+) -> tuple[AgreementAnalysis, str]:
+    """Parse, quote-check, and store a CSV import. Blocking; call from a worker thread."""
+
+    parsed = parse_obligations_csv(csv_bytes, form_agreement_key=form_agreement_key)
+    analysis = build_analysis_from_obligations_csv(
+        parsed,
+        source_text=source_text,
+        source_filename=source_filename,
+    )
+    repository = get_repository()
+    prior = {item.analysis_id for item in repository.versions(parsed.agreement_key)}
+    try:
+        stored = repository.save(analysis, parsed.agreement_key)
+    except sqlite3.IntegrityError:
+        stored = repository.save(analysis, parsed.agreement_key)
+    import_result = "reused" if stored.analysis_id in prior else "created"
+    action = "reading.reused" if import_result == "reused" else "reading.created"
+    repository.append_audit(
+        actor,
+        action,
+        stored.agreement_key,
+        stored.analysis_id,
+        f"Version {stored.version} of the obligations CSV reading.",
+    )
+    return stored, import_result
 
 
 def _read(body: AgreementInput, base: Extraction, amendments: list[Extraction], actor: str) -> AgreementAnalysis:

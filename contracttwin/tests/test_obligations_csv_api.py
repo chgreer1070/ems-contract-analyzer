@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import csv
 import io
+from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from contracttwin.api import app, clear_store
 from contracttwin.models import ENGINE_VERSION
-from contracttwin.obligations_csv import CSV_COLUMNS
+from contracttwin.obligations_csv import CSV_COLUMNS, _add_business_days
 from contracttwin.repository import SqliteReadingRepository
 
 from .conftest import API_HEADERS, API_KEY
@@ -434,6 +435,74 @@ def test_inconsistent_agreement_name_is_422() -> None:
     response = _import(_csv_bytes(rows))
     assert response.status_code == 422
     assert ("agreement_name", "inconsistent_agreement_metadata") in _error_codes(response)
+
+
+def test_overflowing_deadline_duration_is_422() -> None:
+    rows = _rows_from_valid()
+    rows[0]["deadline_value"] = "999999"
+    rows[0]["deadline_unit"] = "weeks"
+    rows[0]["fixed_iso_date"] = "2026-03-15"
+    response = _import(_csv_bytes(rows))
+    assert response.status_code == 422, response.text
+    errors = response.json()["detail"]["errors"]
+    assert any(
+        item["row"] == 2
+        and item["id"] == "S-01"
+        and item["column"] == "deadline_unit"
+        and item["code"] == "inconsistent_deadline"
+        for item in errors
+    )
+
+
+def test_unpadded_iso_date_is_422() -> None:
+    rows = _rows_from_valid()
+    rows[2]["deadline_text"] = "on 2026-6-30"
+    rows[2]["deadline_value"] = ""
+    rows[2]["deadline_unit"] = "none"
+    rows[2]["deadline_anchor"] = "calendar_date"
+    rows[2]["fixed_iso_date"] = "2026-6-30"
+    response = _import(_csv_bytes(rows))
+    assert response.status_code == 422, response.text
+    assert ("fixed_iso_date", "invalid_date") in _error_codes(response)
+    error = next(item for item in response.json()["detail"]["errors"] if item["column"] == "fixed_iso_date")
+    assert error["row"] == 4
+    assert error["id"] == "S-03"
+
+
+def test_shared_failing_quote_reports_each_row() -> None:
+    rows = _rows_from_valid()
+    failing = "This shared quote is long enough but is absent from the fictional source text."
+    rows[0]["obligation"] = "Shared obligation text for quote failure"
+    rows[1]["obligation"] = "Shared obligation text for quote failure"
+    rows[0]["verbatim_quote"] = failing
+    rows[1]["verbatim_quote"] = failing
+    response = _import(_csv_bytes(rows))
+    assert response.status_code == 422, response.text
+    quote_errors = [
+        item
+        for item in response.json()["detail"]["errors"]
+        if item["column"] == "verbatim_quote" and item["code"] == "quote_mismatch"
+    ]
+    reported = {(item["row"], item["id"]) for item in quote_errors}
+    assert (2, "S-01") in reported
+    assert (3, "S-02") in reported
+
+
+def test_large_business_day_duration_stays_consistent() -> None:
+    def linear(anchor: date, days: int) -> date:
+        current = anchor
+        remaining = days
+        while remaining:
+            current += timedelta(days=1)
+            if current.weekday() < 5:
+                remaining -= 1
+        return current
+
+    for start_offset in range(0, 10):
+        anchor = date(2026, 3, 1) + timedelta(days=start_offset)
+        for days in (0, 1, 2, 5, 9, 14, 40):
+            assert _add_business_days(anchor, days) == linear(anchor, days)
+    assert _add_business_days(date(2026, 3, 1), 999999).isoformat() == "5859-03-24"
 
 
 def test_bearer_auth_works() -> None:

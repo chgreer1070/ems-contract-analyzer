@@ -10,6 +10,7 @@ import calendar
 import csv
 import io
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -105,6 +106,8 @@ QUOTE_CHECK_STATUSES: frozenset[str] = frozenset(
 OWNER_GUIDANCE = (
     "Use owner value Customer and put the customer name or sub-owner in owner_note."
 )
+
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class ObligationsCsvError(Exception):
@@ -362,29 +365,36 @@ def build_analysis_from_obligations_csv(
             )
         )
 
-    facts, rejected = review_candidates(candidates, documents)
-    if rejected:
-        errors: list[dict[str, Any]] = []
-        by_key = {(row.obligation, row.verbatim_quote): row for row in parsed.rows}
-        row_numbers = {
-            (row.obligation, row.verbatim_quote): index
-            for index, row in enumerate(parsed.rows, start=2)
-        }
-        for item in rejected:
-            key = (item.statement, item.quote or "")
-            row = by_key.get(key)
-            code = "short_quote" if item.quote is not None and len(item.quote) < MIN_QUOTE_CHARS else "quote_mismatch"
+    facts: list[Fact] = []
+    errors: list[dict[str, Any]] = []
+    for row_number, row, candidate in zip(
+        range(2, 2 + len(parsed.rows)),
+        parsed.rows,
+        candidates,
+        strict=True,
+    ):
+        accepted, rejected = review_candidates([candidate], documents)
+        if rejected:
+            item = rejected[0]
+            code = (
+                "short_quote"
+                if item.quote is not None and len(item.quote) < MIN_QUOTE_CHARS
+                else "quote_mismatch"
+            )
             if item.quote is None or item.quote == "":
                 code = "missing_required"
             errors.append(
                 {
-                    "row": row_numbers.get(key, 2),
-                    "id": row.id if row is not None else None,
+                    "row": row_number,
+                    "id": row.id,
                     "column": "verbatim_quote",
                     "code": code,
                     "message": item.reason,
                 }
             )
+            continue
+        facts.append(accepted[0])
+    if errors:
         raise ObligationsCsvError(422, errors=errors)
 
     obligations: list[Obligation] = []
@@ -657,8 +667,12 @@ def _validate_row(row_number: int, cells: dict[str, str], signed_date: str | Non
             if _date_error(fixed, "fixed_iso_date") is None:
                 try:
                     expected = _add_duration(parse_iso_date(signed_date), deadline_value, unit)
-                except ValueError as exc:
-                    err("deadline_unit", "inconsistent_deadline", str(exc))
+                except (OverflowError, ValueError) as exc:
+                    err(
+                        "deadline_unit",
+                        "inconsistent_deadline",
+                        f"The deadline duration is outside the supported date range: {exc}.",
+                    )
                 else:
                     if fixed != expected.isoformat():
                         err(
@@ -771,6 +785,8 @@ def _date_error(value: str, column: str) -> str | None:
 
 
 def parse_iso_date(value: str) -> date:
+    if ISO_DATE_RE.fullmatch(value) is None:
+        raise ValueError(f"Dates must be YYYY-MM-DD. Received {value!r}.")
     try:
         return datetime.strptime(value, "%Y-%m-%d").date()
     except ValueError as exc:
@@ -794,13 +810,30 @@ def _add_duration(anchor: date, value: int, unit: str) -> date:
 
 
 def _add_business_days(anchor: date, days: int) -> date:
-    current = anchor
-    remaining = days
-    while remaining:
-        current += timedelta(days=1)
-        if current.weekday() < 5:
-            remaining -= 1
-    return current
+    """Add Monday-Friday business days in constant time.
+
+    Full weeks of five business days equal seven calendar days. Weekend start
+    dates are treated like the preceding Friday, matching the previous
+    day-by-day loop.
+    """
+
+    if days == 0:
+        return anchor
+    start = anchor
+    weekday = start.weekday()
+    if weekday >= 5:
+        start = start - timedelta(days=weekday - 4)
+        weekday = 4
+    days_left_this_week = 4 - weekday
+    if days <= days_left_this_week:
+        return start + timedelta(days=days)
+    remaining = days - days_left_this_week
+    friday = start + timedelta(days=days_left_this_week)
+    weeks, remainder = divmod(remaining, 5)
+    result = friday + timedelta(days=weeks * 7)
+    if remainder:
+        result += timedelta(days=2 + remainder)
+    return result
 
 
 def _add_months(anchor: date, months: int) -> date:
