@@ -1,0 +1,612 @@
+"""One forecast-reduction scenario outside (or inside) the Firm Period.
+
+This path is temporary and non-persisting. It never saves a reading, never
+appends an audit event, and never treats the result as a claim, notice, or
+approval. All arithmetic stays here so callers do no money or unit math.
+"""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from contracttwin.models import AgreementAnalysis, Citation, Fact
+from contracttwin.pipeline import AnalysisRequest, analyze
+from contracttwin.price_scenario import (
+    _citation as _price_citation,
+    _clause_text,
+    _eligible_unit_price,
+    _format_revenue,
+    _sku_appears_in_texts,
+)
+
+ASSUMPTION_HEADING = 'Assumption — "Your inputs, not from the contract"'
+SCENARIO_NOTE = (
+    "One reduction to the forecast outside the Firm Period. Forecast revenue "
+    "removed and E&O inventory value are separate figures. Not a claim, a notice, "
+    "or an approval."
+)
+NOTICE_POINTER = (
+    "E&O notice dates stay on the existing notice calendar. This scenario does not "
+    "recalculate notice dates."
+)
+STANDARD_MATERIALS_LABEL = "Standard materials: not calculated"
+
+Determination = Literal["supported", "cannot_be_determined"]
+FlexibilityStatus = Literal["Within stated flexibility", "Exceeds stated flexibility"]
+Timing = Literal["outside_firm_period", "inside_firm_period"]
+
+_REVENUE_SCALE = Decimal("0.01")
+_COST_SCALE = Decimal("0.01")
+
+_DOWNSIDE = re.compile(r"\breduc(?:e|es|ed|ing|tion)?\b", re.IGNORECASE)
+_OUTSIDE_FIRM = re.compile(r"\boutside\s+the\s+firm\s+period\b", re.IGNORECASE)
+_UPSIDE_ONLY = re.compile(r"\bupside\b|\bincrease\b|\babove\s+the\b", re.IGNORECASE)
+_CONDITIONAL_FLEX = re.compile(
+    r"\bunless\b|\bprovided\s+that\b|\bexcept\s+(?:when|if|that|as)\b|"
+    r"\bsubject\s+to\s+(?:the\s+)?(?:manufacturer|customer|buyer|purchaser)\b|"
+    r"\bif\s+(?:the\s+)?(?:manufacturer|customer)\s+agrees\b|"
+    r"\bwith\s+(?:the\s+)?(?:manufacturer|customer|buyer)\s+consent\b|"
+    r"\bmanufacturer\s+agrees\s+otherwise\b|\bcustomer\s+agrees\s+otherwise\b",
+    re.IGNORECASE,
+)
+_UNAPPLIED_SCHEDULE = re.compile(r"changes a schedule, exhibit, or annex", re.IGNORECASE)
+_UNAPPLIED_AMENDMENT = re.compile(r"\bwas not applied(?: in full)?\b", re.IGNORECASE)
+_FLEX_OR_FORECAST_CHANGE = re.compile(
+    r"\b(?:section\s+3\.3|flexibility|forecast\s+schedule|firm\s+period|"
+    r"ncnr|forecast)\b",
+    re.IGNORECASE,
+)
+_FORECAST_SCHEDULE_LINE = re.compile(
+    r"\bforecast\s+schedule\b|\bschedule\b[^\n]{0,40}\bforecast\b",
+    re.IGNORECASE,
+)
+_UNIQUE_MATERIALS = re.compile(r"\bunique\s+materials?\b", re.IGNORECASE)
+_ACTUAL_COST = re.compile(r"\bactual\s+cost\b", re.IGNORECASE)
+_FINISHED_GOODS = re.compile(r"\bfinished\s+goods?\b", re.IGNORECASE)
+_CONTRACT_PRICE = re.compile(r"\bcontract\s+price\b", re.IGNORECASE)
+_FORECAST_REDUCTION = re.compile(r"\bforecast\s+reduction\b", re.IGNORECASE)
+_FLEXIBILITY_REF = re.compile(r"\bflexibility\b", re.IGNORECASE)
+_NCNR_PURCHASE = re.compile(
+    r"\bpurchase\b.+\bncnr\b|\bncnr\b.+\bpurchase\b|"
+    r"\bpurchase\s+all\s+ncnr\s+materials\b",
+    re.IGNORECASE,
+)
+_STANDARD_MATERIALS = re.compile(r"\bstandard\s+materials?\b", re.IGNORECASE)
+
+
+class ForecastScenarioCitation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: str
+    document_name: str
+    section: str | None = None
+    quote: str
+
+
+class ForecastScenarioResult(BaseModel):
+    """Temporary forecast-reduction check. Not stored and not an approval."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    determination: Determination
+    status: FlexibilityStatus | None = None
+    reason: str | None = None
+    product: str
+    forecast_units: str
+    proposed_reduction_units: str
+    timing: Timing
+    firm_period_days: int | None = None
+    flexibility_percent: str | None = None
+    allowed_reduction_units: str | None = None
+    reduction_within_flexibility: str | None = None
+    reduction_beyond_flexibility: str | None = None
+    remaining_forecast_units: str | None = None
+    contract_unit_price: str | None = None
+    forecast_revenue_removed: str | None = None
+    revenue_beyond_flexibility: str | None = None
+    unique_materials_value: str | None = None
+    finished_goods_value: str | None = None
+    combined_eo_value: str | None = None
+    eo_trigger_met: bool | None = None
+    eo_trigger_note: str | None = None
+    standard_materials_note: str | None = None
+    price_withheld_reason: str | None = None
+    eo_withheld_reason: str | None = None
+    flexibility_citation: ForecastScenarioCitation | None = None
+    firm_period_citation: ForecastScenarioCitation | None = None
+    ncnr_purchase_citation: ForecastScenarioCitation | None = None
+    price_citation: ForecastScenarioCitation | None = None
+    eo_citation: ForecastScenarioCitation | None = None
+    standard_materials_citation: ForecastScenarioCitation | None = None
+    assumption_label: str = ASSUMPTION_HEADING
+    scenario_note: str = SCENARIO_NOTE
+    notice_pointer: str = NOTICE_POINTER
+    reliance_record: Literal[False] = False
+    approval: Literal[False] = False
+
+
+def run_forecast_scenario(
+    request: AnalysisRequest,
+    *,
+    product: str,
+    forecast_units: str | int | Decimal,
+    proposed_reduction_units: str | int | Decimal,
+    timing: Timing,
+    unique_materials_actual_cost_usd: str | int | Decimal | None = None,
+    finished_goods_units: int | None = None,
+) -> ForecastScenarioResult:
+    """Analyze text in memory and return one temporary forecast-reduction scenario."""
+
+    analysis = analyze(request)
+    document_texts = [request.base_text, *[text for _name, text, _date in request.amendments]]
+    return evaluate_forecast_scenario(
+        analysis,
+        product=product,
+        forecast_units=forecast_units,
+        proposed_reduction_units=proposed_reduction_units,
+        timing=timing,
+        unique_materials_actual_cost_usd=unique_materials_actual_cost_usd,
+        finished_goods_units=finished_goods_units,
+        document_texts=document_texts,
+    )
+
+
+def evaluate_forecast_scenario(
+    analysis: AgreementAnalysis,
+    *,
+    product: str,
+    forecast_units: str | int | Decimal,
+    proposed_reduction_units: str | int | Decimal,
+    timing: Timing,
+    unique_materials_actual_cost_usd: str | int | Decimal | None = None,
+    finished_goods_units: int | None = None,
+    document_texts: list[str] | None = None,
+) -> ForecastScenarioResult:
+    """Evaluate one forecast-reduction scenario from an already-built reading."""
+
+    sku = product.strip()
+    forecast = _as_positive_whole_units(forecast_units, label="forecast")
+    reduction = _as_positive_whole_units(proposed_reduction_units, label="reduction")
+    if reduction > forecast:
+        raise ValueError("The proposed reduction cannot be greater than the forecast.")
+    if timing not in ("outside_firm_period", "inside_firm_period"):
+        raise ValueError("Choose whether the reduction is outside or inside the Firm Period.")
+
+    unique_cost = _optional_unique_cost(unique_materials_actual_cost_usd)
+    finished_goods = _optional_finished_goods(finished_goods_units, reduction=reduction)
+    unique_supplied = unique_materials_actual_cost_usd is not None and str(unique_materials_actual_cost_usd).strip() != ""
+    finished_supplied = finished_goods_units is not None
+
+    base = ForecastScenarioResult(
+        determination="cannot_be_determined",
+        product=sku,
+        forecast_units=_units_text(forecast),
+        proposed_reduction_units=_units_text(reduction),
+        timing=timing,
+    )
+
+    texts = document_texts or []
+
+    # Forecast-flexibility terms are checked before the product so a contract with
+    # no supported flexibility still returns "Cannot be determined" even when it
+    # names no product.
+    schedule_reason = _unapplied_flexibility_reason(analysis.warnings)
+    if schedule_reason is not None:
+        return base.model_copy(update={"reason": schedule_reason})
+
+    flex_fact, flex_reason = _eligible_flexibility(analysis, texts)
+    if flex_fact is None:
+        return base.model_copy(update={"reason": flex_reason})
+
+    firm_fact, firm_days, firm_reason = _eligible_firm_period(analysis.facts)
+    if firm_fact is None:
+        return base.model_copy(update={"reason": firm_reason})
+
+    flex_citation = _scenario_citation(flex_fact)
+    firm_citation = _scenario_citation(firm_fact)
+    ncnr_citation = _ncnr_purchase_citation(analysis)
+
+    if timing == "inside_firm_period":
+        reason = (
+            f"A reduction inside the Firm Period cannot be determined from the cited "
+            f"{firm_days}-day Firm Period"
+        )
+        if ncnr_citation is not None:
+            reason += " and the NCNR purchase clause"
+        reason += ". No units or dollars are calculated for this timing."
+        return base.model_copy(
+            update={
+                "reason": reason,
+                "firm_period_days": firm_days,
+                "flexibility_percent": str(flex_fact.attributes["flexibility_percent"]),
+                "flexibility_citation": flex_citation,
+                "firm_period_citation": firm_citation,
+                "ncnr_purchase_citation": ncnr_citation,
+            }
+        )
+
+    # Product eligibility only after flexibility and firm-period terms succeed.
+    if not _sku_appears_in_texts(sku, texts, analysis.facts) and not any(
+        fact.attributes.get("sku") == sku for fact in analysis.facts
+    ):
+        raise ValueError(f"Unknown product: {sku}.")
+
+    flexibility = Decimal(str(flex_fact.attributes["flexibility_percent"]))
+    allowed = forecast * (flexibility / Decimal("100"))
+    within = min(reduction, allowed)
+    beyond = reduction - within
+    remaining = forecast - reduction
+    # Compare exact values before any display formatting.
+    status: FlexibilityStatus = (
+        "Within stated flexibility" if reduction <= allowed else "Exceeds stated flexibility"
+    )
+
+    update: dict[str, object] = {
+        "determination": "supported",
+        "status": status,
+        "reason": None,
+        "firm_period_days": firm_days,
+        "flexibility_percent": str(flex_fact.attributes["flexibility_percent"]),
+        "allowed_reduction_units": _units_text(allowed),
+        "reduction_within_flexibility": _units_text(within),
+        "reduction_beyond_flexibility": _units_text(beyond),
+        "remaining_forecast_units": _units_text(remaining),
+        "flexibility_citation": flex_citation,
+        "firm_period_citation": firm_citation,
+        "ncnr_purchase_citation": ncnr_citation,
+    }
+
+    price_fact, price_reason = _try_unit_price(analysis, sku, texts)
+    unit_price: Decimal | None = None
+    if price_fact is None:
+        update["price_withheld_reason"] = price_reason
+    else:
+        unit_price = Decimal(str(price_fact.attributes["unit_price"]))
+        update["contract_unit_price"] = (
+            f"USD {price_fact.attributes['unit_price']}"
+            if unit_price == Decimal(str(price_fact.attributes["unit_price"]))
+            else f"USD {unit_price}"
+        )
+        update["price_citation"] = _scenario_citation_from_price(_price_citation(price_fact))
+        revenue_removed = (reduction * unit_price).quantize(_REVENUE_SCALE, rounding=ROUND_HALF_UP)
+        beyond_revenue = (beyond * unit_price).quantize(_REVENUE_SCALE, rounding=ROUND_HALF_UP)
+        update["forecast_revenue_removed"] = _format_revenue(revenue_removed)
+        update["revenue_beyond_flexibility"] = _format_revenue(beyond_revenue)
+
+    eo_section, eo_reason = _eligible_eo_clause(analysis)
+    standard_section = _standard_materials_section(analysis)
+    if standard_section is not None:
+        update["standard_materials_note"] = STANDARD_MATERIALS_LABEL
+        update["standard_materials_citation"] = ForecastScenarioCitation(
+            document_id=standard_section.document_id,
+            document_name=standard_section.document_name,
+            section=standard_section.section,
+            quote=standard_section.title,
+        )
+
+    if status == "Within stated flexibility":
+        update["eo_trigger_met"] = False
+        update["eo_trigger_note"] = (
+            "The cited E&O trigger is not met by this reduction because the reduction "
+            "is within the stated flexibility. Inventory is not valued under that clause "
+            "for this scenario."
+        )
+        if eo_section is not None:
+            update["eo_citation"] = ForecastScenarioCitation(
+                document_id=eo_section.document_id,
+                document_name=eo_section.document_name,
+                section=eo_section.section,
+                quote=eo_section.title,
+            )
+        # Never value inventory under Section 4.1 when within flexibility.
+        # Never say the customer owes nothing.
+    else:
+        if eo_section is None:
+            update["eo_withheld_reason"] = eo_reason
+            update["eo_trigger_met"] = False
+        else:
+            update["eo_trigger_met"] = True
+            update["eo_citation"] = ForecastScenarioCitation(
+                document_id=eo_section.document_id,
+                document_name=eo_section.document_name,
+                section=eo_section.section,
+                quote=eo_section.title,
+            )
+            if unique_supplied:
+                assert unique_cost is not None
+                update["unique_materials_value"] = _format_revenue(unique_cost)
+            if finished_supplied:
+                assert finished_goods is not None
+                if unit_price is None:
+                    # Keep the unit split; withhold finished-goods dollars with the price reason.
+                    update["eo_withheld_reason"] = (
+                        update.get("price_withheld_reason")
+                        or "Finished goods cannot be valued without an eligible USD unit price."
+                    )
+                else:
+                    finished_value = (Decimal(finished_goods) * unit_price).quantize(
+                        _REVENUE_SCALE, rounding=ROUND_HALF_UP
+                    )
+                    update["finished_goods_value"] = _format_revenue(finished_value)
+                    if unique_supplied:
+                        assert unique_cost is not None
+                        combined = (unique_cost + finished_value).quantize(
+                            _REVENUE_SCALE, rounding=ROUND_HALF_UP
+                        )
+                        update["combined_eo_value"] = _format_revenue(combined)
+
+    return base.model_copy(update=update)
+
+
+def _eligible_flexibility(
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+) -> tuple[Fact | None, str]:
+    candidates = [
+        fact
+        for fact in analysis.facts
+        if fact.operative and fact.kind == "fact" and "flexibility_percent" in fact.attributes
+    ]
+    if not candidates:
+        return (
+            None,
+            "No operative downside forecast-reduction flexibility outside the Firm Period was found, "
+            "so the reduction cannot be determined.",
+        )
+
+    eligible: list[Fact] = []
+    for fact in candidates:
+        quote = _clause_text(fact, document_texts) or _primary_quote(fact)
+        if not quote:
+            return (
+                None,
+                "The forecast-flexibility citation is missing, so the reduction cannot be determined.",
+            )
+        if _UPSIDE_ONLY.search(quote) and not _DOWNSIDE.search(quote):
+            continue
+        if not _DOWNSIDE.search(quote) or not _OUTSIDE_FIRM.search(quote):
+            continue
+        if _CONDITIONAL_FLEX.search(quote):
+            return (
+                None,
+                "The stated forecast-reduction flexibility is conditional, so the reduction cannot be determined.",
+            )
+        eligible.append(fact)
+
+    if not eligible:
+        return (
+            None,
+            "No operative downside forecast-reduction flexibility outside the Firm Period was found, "
+            "so the reduction cannot be determined.",
+        )
+    if len(eligible) != 1:
+        return (
+            None,
+            "More than one operative downside forecast-reduction flexibility applies, "
+            "so the reduction cannot be determined.",
+        )
+    return eligible[0], ""
+
+
+def _eligible_firm_period(facts: list[Fact]) -> tuple[Fact | None, int | None, str]:
+    operative = [
+        fact
+        for fact in facts
+        if fact.operative and fact.kind == "fact" and "ncnr_days" in fact.attributes
+    ]
+    if not operative:
+        return (
+            None,
+            None,
+            "No operative Firm Period was found, so the reduction cannot be determined.",
+        )
+    values = {int(fact.attributes["ncnr_days"]) for fact in operative}
+    if len(values) != 1:
+        return (
+            None,
+            None,
+            "The operative Firm Period statements disagree, so the reduction cannot be determined.",
+        )
+    days = next(iter(values))
+    # Prefer a Firm Period definition or section that states the days clearly.
+    preferred = sorted(
+        operative,
+        key=lambda fact: (
+            0 if fact.section in {"1.2", "3.1"} else 1,
+            fact.section or "",
+        ),
+    )[0]
+    return preferred, days, ""
+
+
+def _eligible_eo_clause(analysis: AgreementAnalysis):
+    matches = []
+    for section in analysis.operative_sections:
+        if not section.operative:
+            continue
+        text = section.title or ""
+        if not (
+            _UNIQUE_MATERIALS.search(text)
+            and _ACTUAL_COST.search(text)
+            and _FINISHED_GOODS.search(text)
+            and _CONTRACT_PRICE.search(text)
+            and _FORECAST_REDUCTION.search(text)
+            and _FLEXIBILITY_REF.search(text)
+        ):
+            continue
+        matches.append(section)
+    if not matches:
+        return (
+            None,
+            "No operative E&O clause matching unique materials at actual cost and finished goods "
+            "at the contract price for a forecast reduction outside stated flexibility was found, "
+            "so E&O inventory value cannot be determined.",
+        )
+    if len(matches) != 1:
+        return (
+            None,
+            "More than one operative E&O inventory-valuation clause applies, "
+            "so E&O inventory value cannot be determined.",
+        )
+    return matches[0], ""
+
+
+def _standard_materials_section(analysis: AgreementAnalysis):
+    matches = [
+        section
+        for section in analysis.operative_sections
+        if section.operative and _STANDARD_MATERIALS.search(section.title or "")
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    # Fall back to the fact that carries the standard-material window.
+    for fact in analysis.facts:
+        if (
+            fact.operative
+            and "standard_material_window_days" in fact.attributes
+            and fact.citations
+        ):
+            citation = fact.citations[0]
+            return type(
+                "SectionProxy",
+                (),
+                {
+                    "document_id": citation.document_id,
+                    "document_name": citation.document_name,
+                    "section": citation.section or fact.section,
+                    "title": citation.quote,
+                },
+            )()
+    return None
+
+
+def _ncnr_purchase_citation(analysis: AgreementAnalysis) -> ForecastScenarioCitation | None:
+    for section in analysis.operative_sections:
+        if not section.operative:
+            continue
+        if _NCNR_PURCHASE.search(section.title or ""):
+            return ForecastScenarioCitation(
+                document_id=section.document_id,
+                document_name=section.document_name,
+                section=section.section,
+                quote=section.title,
+            )
+    for fact in analysis.facts:
+        if not fact.operative or not fact.citations:
+            continue
+        quote = fact.citations[0].quote
+        if _NCNR_PURCHASE.search(quote):
+            return _scenario_citation(fact)
+    return None
+
+
+def _unapplied_flexibility_reason(warnings: list[str]) -> str | None:
+    for warning in warnings:
+        if _UNAPPLIED_SCHEDULE.search(warning) and (
+            _FORECAST_SCHEDULE_LINE.search(warning) or re.search(r"\bforecast\b", warning, re.I)
+        ):
+            return (
+                "A forecast-schedule amendment was not applied, so the reduction cannot be determined."
+            )
+        if _UNAPPLIED_AMENDMENT.search(warning) and _FLEX_OR_FORECAST_CHANGE.search(warning):
+            return (
+                "An amendment that changes Section 3.3 or the forecast schedule was not applied, "
+                "so the reduction cannot be determined."
+            )
+    return None
+
+
+def _try_unit_price(
+    analysis: AgreementAnalysis,
+    sku: str,
+    document_texts: list[str],
+) -> tuple[Fact | None, str]:
+    try:
+        fact, reason = _eligible_unit_price(analysis, sku, document_texts)
+    except ValueError as exc:
+        # Unknown product is a hard input error; surface it.
+        if str(exc).startswith("Unknown product:"):
+            raise
+        return None, str(exc)
+    if fact is None:
+        # Reuse CT-04 eligibility wording, adapted to this forecast-revenue path.
+        return None, reason.replace(
+            "so the increase cannot be determined.",
+            "so forecast revenue removed cannot be determined.",
+        )
+    return fact, reason
+
+
+def _as_positive_whole_units(value: str | int | Decimal, *, label: str) -> Decimal:
+    try:
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, AttributeError) as exc:
+        raise ValueError(f"The {label} must be a positive whole number.") from exc
+    if amount.is_nan() or amount.is_infinite():
+        raise ValueError(f"The {label} must be a positive whole number.")
+    if amount <= 0 or amount != amount.to_integral_value():
+        raise ValueError(f"The {label} must be a positive whole number.")
+    return amount
+
+
+def _optional_unique_cost(value: str | int | Decimal | None) -> Decimal | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        amount = Decimal(str(value).strip())
+    except (InvalidOperation, AttributeError) as exc:
+        raise ValueError("Unique materials actual cost must be a non-negative USD amount with at most two decimals.") from exc
+    if amount.is_nan() or amount.is_infinite() or amount < 0:
+        raise ValueError("Unique materials actual cost must be a non-negative USD amount with at most two decimals.")
+    if amount.as_tuple().exponent < -2:
+        raise ValueError("Unique materials actual cost must be a non-negative USD amount with at most two decimals.")
+    return amount.quantize(_COST_SCALE, rounding=ROUND_HALF_UP)
+
+
+def _optional_finished_goods(value: int | None, *, reduction: Decimal) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError("Finished goods units must be a whole number from 0 through the proposed reduction.")
+    if Decimal(value) > reduction:
+        raise ValueError("Finished goods units cannot be greater than the proposed reduction.")
+    return value
+
+
+def _units_text(value: Decimal) -> str:
+    """Exact unit text — never round fractional allowances up."""
+
+    normalized = value.normalize()
+    if normalized == normalized.to_integral_value():
+        return format(normalized.quantize(Decimal("1")), "f")
+    text = format(normalized, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _primary_quote(fact: Fact) -> str:
+    return fact.citations[0].quote if fact.citations else ""
+
+
+def _scenario_citation(fact: Fact) -> ForecastScenarioCitation:
+    citation: Citation = fact.citations[0]
+    return ForecastScenarioCitation(
+        document_id=citation.document_id,
+        document_name=citation.document_name,
+        section=citation.section or fact.section,
+        quote=citation.quote,
+    )
+
+
+def _scenario_citation_from_price(citation) -> ForecastScenarioCitation:
+    return ForecastScenarioCitation(
+        document_id=citation.document_id,
+        document_name=citation.document_name,
+        section=citation.section,
+        quote=citation.quote,
+    )

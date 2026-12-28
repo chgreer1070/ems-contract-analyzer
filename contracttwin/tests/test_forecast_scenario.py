@@ -1,0 +1,440 @@
+"""CT-05 forecast-reduction scenario: arithmetic, guards, dollars, and no persistence."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from contracttwin.api import app, get_repository
+from contracttwin.forecast_scenario import ASSUMPTION_HEADING, SCENARIO_NOTE, run_forecast_scenario
+from contracttwin.pipeline import AnalysisRequest
+
+from .conftest import API_HEADERS, read_fixture
+
+client = TestClient(app, headers=API_HEADERS)
+
+HARBORLINE_BASE = read_fixture("harborline_msa.txt")
+HARBORLINE_AMENDMENT = read_fixture("harborline_amendment_1.txt")
+CEDARLINE = read_fixture("cedarline_terms.txt")
+SAMPLE_EMS = Path(__file__).resolve().parents[2].joinpath("sample_ems_contract.txt").read_text(encoding="utf-8")
+
+FLEX_10_AMENDMENT = (
+    'This Amendment No. 2 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '
+    "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+    "A. Section 3.3 of the Agreement is deleted and replaced in its entirety with the following:\n\n"
+    "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to ten percent (10%) "
+    "without creating NCNR liability.\n\n"
+    "E. Except as amended above, the Agreement remains in full force.\n"
+)
+
+
+def _base_only(text: str | None = None) -> AnalysisRequest:
+    return AnalysisRequest(
+        base_name="Harborline MSA",
+        base_text=text or HARBORLINE_BASE,
+        base_filename="harborline_msa.txt",
+        amendments=[],
+    )
+
+
+def _with_amendment(amendment_text: str, name: str = "Amendment No. 1") -> AnalysisRequest:
+    return AnalysisRequest(
+        base_name="Harborline MSA",
+        base_text=HARBORLINE_BASE,
+        base_filename="harborline_msa.txt",
+        amendments=[(name, amendment_text, None)],
+        amendment_filenames=["synthetic_amendment.txt"],
+    )
+
+
+def test_ct05_ac1_harborline_base_within_flexibility() -> None:
+    fifteen = run_forecast_scenario(
+        _base_only(),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert fifteen.determination == "supported"
+    assert fifteen.status == "Within stated flexibility"
+    assert fifteen.firm_period_days == 90
+    assert fifteen.flexibility_percent == "20"
+    assert fifteen.allowed_reduction_units == "2000"
+    assert fifteen.reduction_within_flexibility == "1500"
+    assert fifteen.reduction_beyond_flexibility == "0"
+    assert fifteen.remaining_forecast_units == "8500"
+    assert fifteen.assumption_label == ASSUMPTION_HEADING
+    assert fifteen.scenario_note == SCENARIO_NOTE
+    assert fifteen.reliance_record is False
+    assert fifteen.approval is False
+    assert fifteen.flexibility_citation is not None
+    assert fifteen.flexibility_citation.section == "3.3"
+    assert "twenty percent (20%)" in fifteen.flexibility_citation.quote
+
+    two_thousand = run_forecast_scenario(
+        _base_only(),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=2_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert two_thousand.status == "Within stated flexibility"
+    assert two_thousand.allowed_reduction_units == "2000"
+    assert two_thousand.reduction_beyond_flexibility == "0"
+    assert two_thousand.forecast_revenue_removed == "USD 24,800.00"
+    assert two_thousand.eo_trigger_met is False
+    assert two_thousand.combined_eo_value is None
+    assert two_thousand.unique_materials_value is None
+    assert two_thousand.finished_goods_value is None
+    assert two_thousand.eo_trigger_note is not None
+    assert "not met" in two_thousand.eo_trigger_note.lower()
+    assert "owes nothing" not in (two_thousand.eo_trigger_note or "").lower()
+    assert "owes nothing" not in (two_thousand.reason or "").lower()
+
+
+def test_ct05_ac2_harborline_amendment_exceeds_with_eo() -> None:
+    result = run_forecast_scenario(
+        _with_amendment(HARBORLINE_AMENDMENT),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.firm_period_days == 120
+    assert result.firm_period_citation is not None
+    assert result.firm_period_citation.document_name == "Amendment No. 1"
+    assert result.allowed_reduction_units == "2000"
+    assert result.reduction_within_flexibility == "2000"
+    assert result.reduction_beyond_flexibility == "1000"
+    assert result.remaining_forecast_units == "7000"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.revenue_beyond_flexibility == "USD 12,400.00"
+    assert result.unique_materials_value == "USD 4,500.00"
+    assert result.finished_goods_value == "USD 4,960.00"
+    assert result.combined_eo_value == "USD 9,460.00"
+    assert result.eo_trigger_met is True
+    assert result.eo_citation is not None
+    assert result.eo_citation.section == "4.1"
+    assert result.standard_materials_note == "Standard materials: not calculated"
+    assert result.standard_materials_citation is not None
+    assert result.standard_materials_citation.section == "4.2"
+
+
+def test_ct05_ac3_ten_percent_and_partial_withholding() -> None:
+    ten = run_forecast_scenario(
+        _with_amendment(FLEX_10_AMENDMENT, "Amendment No. 2"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+    )
+    assert ten.status == "Exceeds stated flexibility"
+    assert ten.allowed_reduction_units == "1000"
+    assert ten.reduction_beyond_flexibility == "2000"
+    assert ten.combined_eo_value is None
+    assert ten.unique_materials_value is None
+    assert ten.finished_goods_value is None
+
+    only_fg = run_forecast_scenario(
+        _with_amendment(FLEX_10_AMENDMENT, "Amendment No. 2"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        finished_goods_units=400,
+    )
+    assert only_fg.finished_goods_value == "USD 4,960.00"
+    assert only_fg.combined_eo_value is None
+    assert only_fg.unique_materials_value is None
+
+    bare = HARBORLINE_BASE.replace("USD 12.40 per unit", "$12.40 per unit")
+    bare_price = run_forecast_scenario(
+        _base_only(bare),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert bare_price.determination == "supported"
+    assert bare_price.status == "Exceeds stated flexibility"
+    assert bare_price.allowed_reduction_units == "2000"
+    assert bare_price.forecast_revenue_removed is None
+    assert bare_price.finished_goods_value is None
+    assert bare_price.price_withheld_reason is not None
+    assert "USD" in bare_price.price_withheld_reason
+
+    no_eo = HARBORLINE_BASE.replace(
+        "4.1 E&O Liability. Customer shall be liable for Excess and Obsolete unique materials at "
+        "Manufacturer's actual cost and for finished goods at the contract price when the Excess and "
+        "Obsolete inventory results from a forecast reduction outside the flexibility in Section 3.3.\n\n",
+        "",
+    )
+    removed = run_forecast_scenario(
+        _base_only(no_eo),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert removed.status == "Exceeds stated flexibility"
+    assert removed.forecast_revenue_removed == "USD 37,200.00"
+    assert removed.combined_eo_value is None
+    assert removed.eo_withheld_reason is not None
+    assert "E&O" in removed.eo_withheld_reason
+
+
+def test_ct05_ac4_cannot_be_determined_variants() -> None:
+    cedar = run_forecast_scenario(
+        AnalysisRequest(base_name="Cedarline Terms", base_text=CEDARLINE, amendments=[]),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_000,
+        timing="outside_firm_period",
+    )
+    assert cedar.determination == "cannot_be_determined"
+    assert "flexibility" in (cedar.reason or "").lower()
+
+    dual = HARBORLINE_BASE.replace(
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.\n\n",
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.\n\n"
+        "3.4 Alternate Flexibility. Customer may reduce the forecast outside the Firm Period by up to thirty percent "
+        "(30%) without creating NCNR liability.\n\n",
+    )
+    dual_flex = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_000,
+        timing="outside_firm_period",
+    )
+    assert dual_flex.determination == "cannot_be_determined"
+    assert "More than one" in (dual_flex.reason or "")
+
+    conditional = HARBORLINE_BASE.replace(
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.",
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability unless Manufacturer agrees otherwise.",
+    )
+    cond = run_forecast_scenario(
+        _base_only(conditional),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_000,
+        timing="outside_firm_period",
+    )
+    assert cond.determination == "cannot_be_determined"
+    assert "conditional" in (cond.reason or "").lower()
+
+    wrapped = HARBORLINE_BASE.replace(
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.",
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability\nunless Manufacturer agrees otherwise.",
+    )
+    wrap = run_forecast_scenario(
+        _base_only(wrapped),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_000,
+        timing="outside_firm_period",
+    )
+    assert wrap.determination == "cannot_be_determined"
+    assert "conditional" in (wrap.reason or "").lower()
+
+    unapplied_schedule = (
+        'This Amendment No. 9 is entered into as of June 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. The forecast schedule attached as Exhibit F is replaced in its entirety.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    stale_schedule = run_forecast_scenario(
+        _with_amendment(unapplied_schedule, "Amendment No. 9"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_000,
+        timing="outside_firm_period",
+    )
+    assert stale_schedule.determination == "cannot_be_determined"
+    assert "was not applied" in (stale_schedule.reason or "")
+
+    unapplied_33 = (
+        'This Amendment No. 8 is entered into as of June 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. Section 3.3 of the Agreement is amended by increasing the flexibility percentage.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    stale_flex = run_forecast_scenario(
+        _with_amendment(unapplied_33, "Amendment No. 8"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_000,
+        timing="outside_firm_period",
+    )
+    assert stale_flex.determination == "cannot_be_determined"
+    assert "was not applied" in (stale_flex.reason or "")
+
+    conflict = HARBORLINE_BASE.replace(
+        "3.1 Firm Period. The first ninety (90) days of each rolling forecast are non-cancellable and "
+        "non-returnable (NCNR).",
+        "3.1 Firm Period. The first one hundred twenty (120) days of each rolling forecast are "
+        "non-cancellable and non-returnable (NCNR).",
+    )
+    disagree = run_forecast_scenario(
+        _base_only(conflict),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_000,
+        timing="outside_firm_period",
+    )
+    assert disagree.determination == "cannot_be_determined"
+    assert "disagree" in (disagree.reason or "").lower()
+
+    inside = run_forecast_scenario(
+        _with_amendment(HARBORLINE_AMENDMENT),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="inside_firm_period",
+    )
+    assert inside.determination == "cannot_be_determined"
+    assert inside.firm_period_days == 120
+    assert inside.allowed_reduction_units is None
+    assert inside.forecast_revenue_removed is None
+    assert "120-day" in (inside.reason or "")
+    assert inside.ncnr_purchase_citation is not None
+
+    sample = run_forecast_scenario(
+        AnalysisRequest(base_name="Sample EMS", base_text=SAMPLE_EMS, amendments=[]),
+        product="PCBA-1",
+        forecast_units=10_000,
+        proposed_reduction_units=1_000,
+        timing="outside_firm_period",
+    )
+    assert sample.determination == "cannot_be_determined"
+    assert "flexibility" in (sample.reason or "").lower()
+
+
+def test_ct05_ac6_endpoint_does_not_persist_or_audit() -> None:
+    before_versions = get_repository().versions("ct05-no-store")
+    before_audit = get_repository().list_audit()
+    response = client.post(
+        "/v1/forecast-scenarios",
+        json={
+            "agreement_key": "ct05-no-store",
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 1500,
+            "timing": "outside_firm_period",
+            "base": {
+                "name": "Harborline MSA",
+                "role": "base",
+                "text": HARBORLINE_BASE,
+                "filename": "harborline_msa.txt",
+            },
+            "amendments": [],
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["determination"] == "supported"
+    assert body["status"] == "Within stated flexibility"
+    assert body["allowed_reduction_units"] == "2000"
+    assert body["reliance_record"] is False
+    assert body["approval"] is False
+    assert body["assumption_label"] == ASSUMPTION_HEADING
+    assert get_repository().versions("ct05-no-store") == before_versions
+    assert get_repository().list_audit() == before_audit
+
+
+def test_ct05_api_rejects_invalid_inputs_and_unknown_product() -> None:
+    base_doc = {"name": "Harborline MSA", "role": "base", "text": HARBORLINE_BASE}
+
+    for payload in (
+        {"product": "NW-100", "forecast_units": 0, "proposed_reduction_units": 1, "timing": "outside_firm_period", "base": base_doc},
+        {"product": "NW-100", "forecast_units": 1.5, "proposed_reduction_units": 1, "timing": "outside_firm_period", "base": base_doc},
+        {"product": "NW-100", "forecast_units": 10000, "proposed_reduction_units": 0, "timing": "outside_firm_period", "base": base_doc},
+        {"product": "NW-100", "forecast_units": 10000, "proposed_reduction_units": 10001, "timing": "outside_firm_period", "base": base_doc},
+        {"product": "NW-100", "forecast_units": 10000, "proposed_reduction_units": 1000, "timing": "sometime", "base": base_doc},
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 1000,
+            "timing": "outside_firm_period",
+            "unique_materials_actual_cost_usd": -1,
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 1000,
+            "timing": "outside_firm_period",
+            "unique_materials_actual_cost_usd": "1.234",
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "finished_goods_units": 3001,
+            "base": base_doc,
+        },
+    ):
+        response = client.post("/v1/forecast-scenarios", json=payload)
+        assert response.status_code == 400, payload
+
+    unknown = client.post(
+        "/v1/forecast-scenarios",
+        json={
+            "product": "NW-999",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 1000,
+            "timing": "outside_firm_period",
+            "base": base_doc,
+        },
+    )
+    assert unknown.status_code == 400
+    assert "Unknown product" in unknown.json()["detail"]
+
+
+def test_ct05_ac7_price_scenario_still_works() -> None:
+    from contracttwin.price_scenario import run_price_scenario
+
+    price = run_price_scenario(
+        _with_amendment(HARBORLINE_AMENDMENT),
+        product="NW-100",
+        proposed_increase_percent="5",
+        quantity=10_000,
+    )
+    assert price.proposed_unit_price == "USD 13.0200"
+    assert price.status == "Exceeds stated cap"
+    assert price.amount_above_cap == "USD 2,480.00"
+
+
+def test_ct05_zero_inventory_counts_as_supplied_for_combined() -> None:
+    result = run_forecast_scenario(
+        _with_amendment(HARBORLINE_AMENDMENT),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="0",
+        finished_goods_units=0,
+    )
+    assert result.unique_materials_value == "USD 0.00"
+    assert result.finished_goods_value == "USD 0.00"
+    assert result.combined_eo_value == "USD 0.00"
