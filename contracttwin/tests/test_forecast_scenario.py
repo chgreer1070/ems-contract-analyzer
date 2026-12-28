@@ -1055,3 +1055,93 @@ def test_ct05_unapplied_firm_period_section_3_1_cannot_be_determined() -> None:
     assert result.combined_eo_value is None
     assert "was not applied" in (result.reason or "")
     assert "Firm Period" in (result.reason or "")
+
+
+def test_ct05_eo_citing_different_flexibility_section_withholds_inventory_value() -> None:
+    # §3.4 permits 40% but is not outside-Firm-Period flex, so §3.3 (20%) remains selected.
+    # §4.1 cites §3.4 — exceeding §3.3 does not prove the cited §3.4 trigger is met.
+    mismatched = HARBORLINE_BASE.replace(
+        "without creating NCNR liability.\n",
+        "without creating NCNR liability.\n\n"
+        "3.4 Annual Flexibility. Customer may reduce the annual forecast by up to forty percent (40%) "
+        "without creating NCNR liability.\n",
+    ).replace(
+        "flexibility in Section 3.3.",
+        "flexibility in Section 3.4.",
+    )
+    result = run_forecast_scenario(
+        _base_only(mismatched),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.flexibility_percent == "20"
+    assert result.allowed_reduction_units == "2000"
+    assert result.reduction_beyond_flexibility == "1000"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.eo_trigger_met is False
+    assert result.combined_eo_value is None
+    assert result.unique_materials_value is None
+    assert result.finished_goods_value is None
+    assert result.eo_withheld_reason is not None
+    assert "Section 3.4" in result.eo_withheld_reason
+    assert "Section 3.3" in result.eo_withheld_reason
+
+
+def test_ct05_product_scoped_firm_period_resolves_for_selected_sku() -> None:
+    dual_firm = HARBORLINE_BASE.replace(
+        "3.1 Firm Period. The first ninety (90) days of each rolling forecast are non-cancellable and "
+        "non-returnable (NCNR).",
+        "3.1 Firm Period. For product NW-100, the first ninety (90) days of each rolling forecast are "
+        "non-cancellable and non-returnable (NCNR).\n\n"
+        "3.4 Firm Period NW-200. For product NW-200, the first one hundred twenty (120) days of each "
+        "rolling forecast are non-cancellable and non-returnable (NCNR).",
+    ).replace(
+        '"Firm Period" means the first ninety (90) days of the then-current rolling forecast.',
+        '"Firm Period" means, for product NW-100, the first ninety (90) days of the then-current '
+        "rolling forecast.",
+    )
+    result = run_forecast_scenario(
+        _base_only(dual_firm),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "supported"
+    assert result.status == "Within stated flexibility"
+    assert result.firm_period_days == 90
+    assert result.allowed_reduction_units == "2000"
+    assert result.reason is None
+
+
+def test_ct05_unrelated_percent_on_unit_flexibility_line_cannot_be_determined() -> None:
+    # Unit reduction grant plus an unrelated manufacturer safety-stock percent must not
+    # be treated as a 20% customer forecast-reduction allowance.
+    unbound = HARBORLINE_BASE.replace(
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty "
+        "percent (20%) without creating NCNR liability.",
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to one "
+        "thousand (1000) units without creating NCNR liability. Manufacturer shall retain twenty "
+        "percent (20%) of the forecast as safety stock.",
+    )
+    result = run_forecast_scenario(
+        _base_only(unbound),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.flexibility_percent is None
+    assert result.forecast_revenue_removed is None
+    assert result.combined_eo_value is None
+    assert result.eo_trigger_met is None
+    assert "not bound to the customer's forecast-reduction grant" in (result.reason or "")

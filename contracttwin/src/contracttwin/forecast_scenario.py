@@ -72,6 +72,49 @@ _NEGATED_REDUCE = re.compile(
     r"prohibited\s+from)\s+reduc(?:e|ing)\b",
     re.IGNORECASE,
 )
+# Percentages only count when they quantify the customer's reduction grant itself
+# (or an equivalent flexibility/reduction allowance phrase). An unrelated percent
+# on the same line — e.g. manufacturer safety-stock retention — does not bind.
+_PERCENT_CAPTURE = (
+    r"(?:(?P<label>[A-Za-z\-]+)\s+percent(?:\s*\((?P<p1>\d+(?:\.\d+)?)\s*%?\))?|"
+    r"(?P<p2>\d+(?:\.\d+)?)\s*%)"
+)
+_CUSTOMER_DOWNWARD_GRANT = (
+    r"(?:may|can|shall\s+be\s+(?:entitled|permitted)\s+to|"
+    r"is\s+(?:entitled|permitted|allowed)\s+to|"
+    r"has\s+(?:the\s+)?right\s+to)\s+"
+    r"(?:reduce|decrease|adjust\s+downward)"
+)
+_CUSTOMER_REDUCTION_BOUND_PERCENT = re.compile(
+    rf"\b{_CUSTOMER_SIDE_PARTY}\s+{_CUSTOMER_DOWNWARD_GRANT}\b"
+    rf"(?:(?!\.)[\s\S]){{0,160}}?"
+    rf"(?:by\s+up\s+to|by|up\s+to)\s+{_PERCENT_CAPTURE}",
+    re.IGNORECASE,
+)
+_FLEXIBILITY_OF_PERCENT = re.compile(
+    rf"\bflexibility\b\s+(?:of|at|up\s+to)\s+{_PERCENT_CAPTURE}",
+    re.IGNORECASE,
+)
+_PERCENT_THEN_FLEXIBILITY = re.compile(
+    rf"{_PERCENT_CAPTURE}\s+(?:forecast[\s-]*)?flexibility\b",
+    re.IGNORECASE,
+)
+_PERCENT_THEN_REDUCTION = re.compile(
+    rf"\b(?:up\s+to\s+)?{_PERCENT_CAPTURE}\s+(?:forecast[\s-]*)?reduction\b",
+    re.IGNORECASE,
+)
+_REDUCTION_OF_PERCENT = re.compile(
+    rf"\breduction\b\s+(?:of\s+)?(?:up\s+to\s+)?{_PERCENT_CAPTURE}",
+    re.IGNORECASE,
+)
+# E&O clauses that name a specific flexibility section must bind to that section.
+_FLEXIBILITY_SECTION_CITE = re.compile(
+    r"(?:flexibility|forecast[\s-]*reduction)[^\n.]{0,80}?\b(?:section|§)\s*"
+    r"(?P<section>\d+(?:\.\d+)*)\b|"
+    r"\b(?:section|§)\s*(?P<section2>\d+(?:\.\d+)*)\b[^\n.]{0,40}?"
+    r"\b(?:flexibility|forecast[\s-]*reduction)\b",
+    re.IGNORECASE,
+)
 _CONDITIONAL_FLEX = re.compile(
     r"\bunless\b|\bprovided\s+that\b|\bexcept\s+(?:when|if|that|as)\b|"
     r"\bsubject\s+to\s+(?:the\s+)?(?:manufacturer|customer|buyer|purchaser)\b|"
@@ -326,6 +369,26 @@ def evaluate_forecast_scenario(
     firm_citation = _scenario_citation(firm_fact)
     ncnr_citation = _ncnr_purchase_citation(analysis)
 
+    # Product eligibility only after flexibility and firm-period terms exist.
+    # Inside-Firm-Period timing still needs the selected product so Firm Period
+    # statements scoped to other SKUs are not treated as contradictions.
+    if not _sku_appears_in_texts(sku, texts, analysis.facts) and not any(
+        fact.attributes.get("sku") == sku for fact in analysis.facts
+    ):
+        raise ValueError(f"Unknown product: {sku}.")
+
+    # A product-scoped flexibility / Firm Period clause must cover the selected product.
+    # Agreement-wide Harborline §3.3 / §3.1 names no product and still applies.
+    flex_fact, flex_reason = _eligible_flexibility(analysis, texts, sku=sku)
+    if flex_fact is None:
+        return base.model_copy(update={"reason": flex_reason})
+    flex_citation = _scenario_citation(flex_fact)
+
+    firm_fact, firm_days, firm_reason = _eligible_firm_period(analysis.facts, sku=sku)
+    if firm_fact is None:
+        return base.model_copy(update={"reason": firm_reason})
+    firm_citation = _scenario_citation(firm_fact)
+
     if timing == "inside_firm_period":
         reason = (
             f"A reduction inside the Firm Period cannot be determined from the cited "
@@ -344,19 +407,6 @@ def evaluate_forecast_scenario(
                 "ncnr_purchase_citation": ncnr_citation,
             }
         )
-
-    # Product eligibility only after flexibility and firm-period terms succeed.
-    if not _sku_appears_in_texts(sku, texts, analysis.facts) and not any(
-        fact.attributes.get("sku") == sku for fact in analysis.facts
-    ):
-        raise ValueError(f"Unknown product: {sku}.")
-
-    # A product-scoped flexibility clause must cover the selected product.
-    # Agreement-wide Harborline §3.3 names no product and still applies.
-    flex_fact, flex_reason = _eligible_flexibility(analysis, texts, sku=sku)
-    if flex_fact is None:
-        return base.model_copy(update={"reason": flex_reason})
-    flex_citation = _scenario_citation(flex_fact)
 
     flexibility = Decimal(str(flex_fact.attributes["flexibility_percent"]))
     allowed = forecast * (flexibility / Decimal("100"))
@@ -400,7 +450,12 @@ def evaluate_forecast_scenario(
         update["forecast_revenue_removed"] = _format_revenue(revenue_removed)
         update["revenue_beyond_flexibility"] = _format_revenue(beyond_revenue)
 
-    eo_section, eo_reason = _eligible_eo_clause(analysis, texts, sku=sku)
+    eo_section, eo_reason = _eligible_eo_clause(
+        analysis,
+        texts,
+        sku=sku,
+        flexibility_section=flex_fact.section,
+    )
     standard_section = _standard_materials_section(analysis)
     if standard_section is not None:
         update["standard_materials_note"] = STANDARD_MATERIALS_LABEL
@@ -509,6 +564,13 @@ def _eligible_flexibility(
                 "The stated forecast-reduction flexibility is conditional, so the reduction cannot be determined."
             )
             continue
+        percent = _normalize_percent_text(str(fact.attributes["flexibility_percent"]))
+        if percent not in _bound_customer_reduction_percents(quote):
+            rejected_reason = (
+                "The cited percentage is not bound to the customer's forecast-reduction grant, "
+                "so the reduction cannot be determined."
+            )
+            continue
         eligible.append(fact)
 
     if not eligible:
@@ -540,41 +602,94 @@ def _eligible_flexibility(
     return eligible[0], ""
 
 
-def _eligible_firm_period(facts: list[Fact]) -> tuple[Fact | None, int | None, str]:
-    operative = [
+def _prefer_firm_period(facts: list[Fact]) -> Fact:
+    # Prefer a Firm Period definition or section that states the days clearly.
+    return sorted(
+        facts,
+        key=lambda fact: (
+            0 if fact.section in {"1.2", "3.1"} else 1,
+            fact.section or "",
+        ),
+    )[0]
+
+
+def _firm_period_named_products(fact: Fact) -> set[str]:
+    quote = _primary_quote(fact) or fact.statement
+    return {match.group(1) for match in _NAMED_PRODUCT.finditer(quote)}
+
+
+def _eligible_firm_period(
+    facts: list[Fact],
+    sku: str | None = None,
+) -> tuple[Fact | None, int | None, str]:
+    candidates = [
         fact
         for fact in facts
         if fact.operative and fact.kind == "fact" and "ncnr_days" in fact.attributes
     ]
-    if not operative:
+    if not candidates:
         return (
             None,
             None,
             "No operative Firm Period was found, so the reduction cannot be determined.",
         )
-    values = {int(fact.attributes["ncnr_days"]) for fact in operative}
+
+    applicable: list[Fact] = []
+    scoped_away = False
+    for fact in candidates:
+        named = _firm_period_named_products(fact)
+        if sku is not None and named and sku not in named:
+            scoped_away = True
+            continue
+        applicable.append(fact)
+
+    if sku is None:
+        # Existence check: agreement-wide Firm Periods must agree. Product-scoped
+        # disagreements wait for the product-aware pass (same pattern as flexibility).
+        unscoped = [fact for fact in applicable if not _firm_period_named_products(fact)]
+        if unscoped:
+            values = {int(fact.attributes["ncnr_days"]) for fact in unscoped}
+            if len(values) != 1:
+                return (
+                    None,
+                    None,
+                    "The operative Firm Period statements disagree, so the reduction cannot be determined.",
+                )
+            preferred = _prefer_firm_period(unscoped)
+            return preferred, next(iter(values)), ""
+        preferred = _prefer_firm_period(applicable)
+        return preferred, int(preferred.attributes["ncnr_days"]), ""
+
+    if not applicable:
+        if scoped_away:
+            return (
+                None,
+                None,
+                f"The operative Firm Period does not apply to product {sku}, "
+                "so the reduction cannot be determined.",
+            )
+        return (
+            None,
+            None,
+            "No operative Firm Period was found, so the reduction cannot be determined.",
+        )
+
+    values = {int(fact.attributes["ncnr_days"]) for fact in applicable}
     if len(values) != 1:
         return (
             None,
             None,
             "The operative Firm Period statements disagree, so the reduction cannot be determined.",
         )
-    days = next(iter(values))
-    # Prefer a Firm Period definition or section that states the days clearly.
-    preferred = sorted(
-        operative,
-        key=lambda fact: (
-            0 if fact.section in {"1.2", "3.1"} else 1,
-            fact.section or "",
-        ),
-    )[0]
-    return preferred, days, ""
+    preferred = _prefer_firm_period(applicable)
+    return preferred, next(iter(values)), ""
 
 
 def _eligible_eo_clause(
     analysis: AgreementAnalysis,
     document_texts: list[str],
     sku: str | None = None,
+    flexibility_section: str | None = None,
 ):
     eo_sections = {
         section.section
@@ -632,6 +747,18 @@ def _eligible_eo_clause(
         if _CONDITIONAL_EO.search(text):
             rejected_reason = (
                 "The cited E&O clause is conditional, so E&O inventory value cannot be determined."
+            )
+            continue
+        cited_flex_sections = _cited_flexibility_sections(text)
+        if (
+            cited_flex_sections
+            and flexibility_section is not None
+            and flexibility_section not in cited_flex_sections
+        ):
+            cited = ", ".join(sorted(cited_flex_sections))
+            rejected_reason = (
+                f"The cited E&O clause references flexibility in Section {cited} rather than "
+                f"the selected Section {flexibility_section}, so E&O inventory value cannot be determined."
             )
             continue
         if sku is not None:
@@ -1154,6 +1281,42 @@ def _units_text(value: Decimal) -> str:
 
 def _primary_quote(fact: Fact) -> str:
     return fact.citations[0].quote if fact.citations else ""
+
+
+def _normalize_percent_text(value: str) -> str:
+    return format(Decimal(value).normalize(), "f")
+
+
+def _percent_literal_value(match: re.Match[str]) -> str | None:
+    raw = match.groupdict().get("p1") or match.groupdict().get("p2")
+    if raw is None:
+        return None
+    return _normalize_percent_text(raw)
+
+
+def _bound_customer_reduction_percents(text: str) -> set[str]:
+    """Percents that syntactically quantify the customer's reduction/flexibility grant."""
+
+    bound: set[str] = set()
+    for pattern in (
+        _CUSTOMER_REDUCTION_BOUND_PERCENT,
+        _FLEXIBILITY_OF_PERCENT,
+        _PERCENT_THEN_FLEXIBILITY,
+        _PERCENT_THEN_REDUCTION,
+        _REDUCTION_OF_PERCENT,
+    ):
+        for match in pattern.finditer(text):
+            value = _percent_literal_value(match)
+            if value is not None:
+                bound.add(value)
+    return bound
+
+
+def _cited_flexibility_sections(text: str) -> set[str]:
+    cited: set[str] = set()
+    for match in _FLEXIBILITY_SECTION_CITE.finditer(text):
+        cited.add(match.group("section") or match.group("section2"))
+    return cited
 
 
 def _scenario_citation(fact: Fact) -> ForecastScenarioCitation:
