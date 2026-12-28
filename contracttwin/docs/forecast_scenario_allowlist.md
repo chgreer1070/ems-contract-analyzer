@@ -106,6 +106,6 @@ Withhold **only** the standard-materials result (unique materials, finished good
 - The reference date is not the forecast demand date (for example the purchase order date)
 - The window is stated in weeks or months
 - More than one operative standard-materials clause applies
-- An amendment touching Section 4.2 / the standard-materials clause was not applied, including when the reading's warning does not name the section but the unapplied amendment text does
+- An amendment touching Section 4.2 / the standard-materials (or commodity-materials) purchase window or standard-materials E&O liability was not applied, including when the amendment never cites the section number and when the reading's warning does not name the section
 
 Standard-materials value is never added to unique-materials, finished-goods, combined E&O, or forecast revenue removed. It does not depend on unit price, so an unapplied pricing amendment does not withhold it.

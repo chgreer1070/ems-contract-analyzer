@@ -88,9 +88,20 @@ _SECTION_REPLACEMENT_MENTION = re.compile(
 )
 
 # A change this reader does not apply. "deleted and replaced" keeps its own warning.
+# Also catch standard/commodity-materials purchase-window or liability edits that never
+# name a section number — otherwise they are silently ignored and later readings can
+# keep pricing against the unamended window.
 _UNREAD_CHANGE = re.compile(
     r"Section\s+\d+(?:\.\d+)*\b[^\n]{0,120}?\b(?:is|are)\s+(?:hereby\s+)?(?:amended|deleted|replaced|restated|struck)\b"
-    r"|\bsubstitut(?:e|ed|es|ing)\b",
+    r"|\bsubstitut(?:e|ed|es|ing)\b"
+    r"|\b(?:standard|commodity)\s+materials?\b[^\n]{0,200}?"
+    r"(?:purchase\s+)?window\b[^\n]{0,160}?"
+    r"\b(?:reduc(?:e|ed|es|ing)|amend(?:ed|s|ing)|chang(?:e|ed|es|ing)|replac(?:e|ed|es|ing)|set\s+to|shortened)\b"
+    r"|\b(?:purchase\s+)?window\b[^\n]{0,120}?\b(?:standard|commodity)\s+materials?\b[^\n]{0,160}?"
+    r"\b(?:reduc(?:e|ed|es|ing)|amend(?:ed|s|ing)|chang(?:e|ed|es|ing)|replac(?:e|ed|es|ing)|set\s+to|shortened)\b"
+    r"|\b(?:standard|commodity)\s+materials?\b[^\n]{0,200}?"
+    r"\b(?:excess\s+and\s+obsolete|e\s*&\s*o|liabilit(?:y|ies))\b[^\n]{0,160}?"
+    r"\b(?:amend(?:ed|s|ing)|chang(?:e|ed|es|ing)|replac(?:e|ed|es|ing)|waiv(?:e|ed|es|ing)|exclud(?:e|ed|es|ing)|reduc(?:e|ed|es|ing))\b",
     re.IGNORECASE,
 )
 # The next amendment instruction, not a lettered sentence inside the new section.

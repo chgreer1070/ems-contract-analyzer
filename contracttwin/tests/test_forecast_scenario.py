@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from contracttwin.api import app, get_repository
 from contracttwin.forecast_scenario import ASSUMPTION_HEADING, SCENARIO_NOTE, run_forecast_scenario
-from contracttwin.pipeline import AnalysisRequest
+from contracttwin.pipeline import AnalysisRequest, analyze
 
 from .conftest import API_HEADERS, read_fixture
 
@@ -2146,6 +2146,30 @@ def test_ct07_unapplied_section_42_window_amendment_withholds_value() -> None:
         "E. Except as amended above, the Agreement remains in full force.\n"
     )
     result = _run_ct07_outside_flex(_with_amendment(amendment, "Amendment No. 4"))
+    assert result.combined_eo_value == "USD 9,460.00"
+    assert result.standard_materials_value is None
+    assert result.standard_materials_status is None
+    assert result.standard_materials_window_days is None
+    assert result.standard_materials_withheld_reason is not None
+    assert "was not applied" in result.standard_materials_withheld_reason.lower()
+
+
+def test_ct07_unapplied_sm_window_amendment_without_section_number_withholds() -> None:
+    # CT-07-AC4 edge: window change that never cites "Section 4.2" must still warn
+    # and withhold, rather than silently keeping the unamended 60-day value.
+    amendment = (
+        'This Amendment No. 4 is entered into as of May 15, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. The standard materials purchase window is reduced to thirty (30) days.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    request = _with_amendment(amendment, "Amendment No. 4")
+    analysis = analyze(request)
+    assert any(
+        "was not applied" in warning.lower() and "Amendment No. 4" in warning
+        for warning in analysis.warnings
+    ), analysis.warnings
+    result = _run_ct07_outside_flex(request)
     assert result.combined_eo_value == "USD 9,460.00"
     assert result.standard_materials_value is None
     assert result.standard_materials_status is None
