@@ -34,6 +34,7 @@ from contracttwin.obligations_csv import (
     parse_obligations_csv,
 )
 from contracttwin.pipeline import AnalysisRequest, analyze
+from contracttwin.forecast_scenario import ForecastScenarioResult, Timing, run_forecast_scenario
 from contracttwin.price_scenario import PriceScenarioResult, run_price_scenario
 from contracttwin.repository import ReadingRepository, SqliteReadingRepository
 from contracttwin.textutil import sha256_text
@@ -137,6 +138,50 @@ def create_app() -> FastAPI:
                 product=body.product,
                 proposed_increase_percent=body.proposed_increase_percent,
                 quantity=quantity,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @protected.post("/v1/forecast-scenarios", response_model=ForecastScenarioResult)
+    def create_forecast_scenario(
+        body: ForecastScenarioRequest, actor: str = Depends(require_api_key)
+    ) -> ForecastScenarioResult:
+        """Temporary forecast-reduction check. Not stored and not written to the audit log."""
+
+        del actor  # Authenticated caller only; this path never records the request.
+        if body.base.role != "base":
+            raise HTTPException(status_code=400, detail="The first document must be the base agreement.")
+        if body.base.text is None:
+            raise HTTPException(status_code=400, detail="The base agreement needs text.")
+        if 1 + len(body.amendments) > MAX_DOCUMENTS:
+            raise HTTPException(status_code=400, detail=f"Send at most {MAX_DOCUMENTS} documents.")
+        for amendment in body.amendments:
+            if amendment.role != "amendment":
+                raise HTTPException(status_code=400, detail="Later documents must be amendments.")
+            if amendment.text is None:
+                raise HTTPException(status_code=400, detail=f"{amendment.name} needs text.")
+        try:
+            timing = _forecast_timing(body.timing)
+            unique_cost = body.unique_materials_actual_cost_usd
+            finished_goods = _optional_finished_goods(body.finished_goods_units)
+            return run_forecast_scenario(
+                AnalysisRequest(
+                    base_name=body.base.name,
+                    base_text=body.base.text,
+                    base_manifest_effective_date=body.base.effective_date,
+                    base_filename=body.base.filename,
+                    amendments=[
+                        (item.name, item.text or "", item.effective_date) for item in body.amendments
+                    ],
+                    amendment_filenames=[item.filename for item in body.amendments],
+                    extractor=_selected_extractor(),
+                ),
+                product=body.product,
+                forecast_units=body.forecast_units,
+                proposed_reduction_units=body.proposed_reduction_units,
+                timing=timing,
+                unique_materials_actual_cost_usd=unique_cost,
+                finished_goods_units=finished_goods,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -268,6 +313,22 @@ class PriceScenarioRequest(BaseModel):
     product: str = Field(min_length=1, max_length=80)
     proposed_increase_percent: str | float | int
     quantity: int | None = None
+
+
+class ForecastScenarioRequest(BaseModel):
+    """Non-persisting forecast-reduction inputs. The scenario is never stored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    base: InputDocument
+    amendments: list[InputDocument] = Field(default_factory=list)
+    agreement_key: str | None = Field(default=None, max_length=200)
+    product: str = Field(min_length=1, max_length=80)
+    forecast_units: str | int | float
+    proposed_reduction_units: str | int | float
+    timing: str
+    unique_materials_actual_cost_usd: str | int | float | None = None
+    finished_goods_units: int | None = None
 
 
 def require_api_key(
@@ -427,6 +488,21 @@ def _optional_quantity(value: int | None) -> int | None:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ValueError("Quantity must be a positive whole number when provided.")
     return value
+
+
+def _optional_finished_goods(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError("Finished goods units must be a whole number from 0 through the proposed reduction.")
+    return value
+
+
+def _forecast_timing(value: str) -> Timing:
+    timing = (value or "").strip()
+    if timing not in ("outside_firm_period", "inside_firm_period"):
+        raise ValueError("Choose whether the reduction is outside or inside the Firm Period.")
+    return timing  # type: ignore[return-value]
 
 
 app = create_app()

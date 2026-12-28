@@ -132,10 +132,11 @@ assert.deepEqual(projectReadingCalendar({}, []), []);
 const route = readFileSync("app/api/matters/[id]/reading/route.ts", "utf8");
 const deadlinesRoute = readFileSync("app/api/matters/[id]/reading/deadlines/route.ts", "utf8");
 const priceScenarioRoute = readFileSync("app/api/matters/[id]/reading/price-scenario/route.ts", "utf8");
+const forecastScenarioRoute = readFileSync("app/api/matters/[id]/reading/forecast-scenario/route.ts", "utf8");
 const helperSource = readFileSync("lib/matterDocumentReading.mjs", "utf8");
 const page = readFileSync("app/matters/[id]/page.tsx", "utf8");
 const panel = readFileSync("components/MatterDocumentReading.tsx", "utf8");
-for (const source of [route, deadlinesRoute, priceScenarioRoute]) {
+for (const source of [route, deadlinesRoute, priceScenarioRoute, forecastScenarioRoute]) {
   assert.match(source, /requireMatterAccess/);
   assert.match(source, /relianceRecord: false/);
   assert.match(source, /approval: false/);
@@ -144,14 +145,18 @@ for (const source of [route, deadlinesRoute, priceScenarioRoute]) {
   assert.doesNotMatch(source, /insert into|update\s+documents|delete\s+from|analysis_runs|decision_requests|LEGAL_RELIANCE_ENABLED/i);
   assert.doesNotMatch(source, /amendmentOrderConfirmed/);
 }
-for (const source of [route, deadlinesRoute, priceScenarioRoute]) {
+for (const source of [route, deadlinesRoute, priceScenarioRoute, forecastScenarioRoute]) {
   assert.match(source, /extractMatterDocxOperativeText/);
   assert.match(source, /DOCX_OOXML_EVIDENCE/);
 }
 assert.match(priceScenarioRoute, /runPriceScenario/);
 assert.match(priceScenarioRoute, /parsePriceScenarioInputs/);
+assert.match(forecastScenarioRoute, /runForecastScenario/);
+assert.match(forecastScenarioRoute, /parseForecastScenarioInputs/);
 assert.match(panel, /Check a price increase/);
 assert.match(panel, /data-testid="matter-reading-price-scenario"/);
+assert.match(panel, /Check a forecast reduction/);
+assert.match(panel, /data-testid="matter-reading-forecast-scenario"/);
 assert.doesNotMatch(deadlinesRoute, /\bamount\b|\bimpacts\b|\bexposure\b/);
 for (const source of [deadlinesRoute, helperSource, panel]) {
   assert.doesNotMatch(source, /\bnew Date\b|\bDate\.parse\b|\bDate\.UTC\b|\bsetDate\b|\b86_?400_?000\b/);

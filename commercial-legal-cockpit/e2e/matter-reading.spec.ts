@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { analyzeAgreementText, runPriceScenario } from "../lib/contracttwinCoreClient";
+import { analyzeAgreementText, runForecastScenario, runPriceScenario } from "../lib/contracttwinCoreClient";
 import {
   buildMatterReadingRequest,
   projectReadingCalendar,
@@ -996,4 +996,287 @@ test("CT-04 price increase scenario shows Harborline within/exceeds caps and cle
   await page.getByTestId("price-scenario-increase").fill("4");
   await expect(page.getByTestId("price-scenario-result")).toHaveCount(0);
   await saveVerifiedScreenshot("ct04-ac5-cleared-on-input-change.png");
+});
+
+test("CT-05 forecast reduction scenario shows Harborline within/exceeds flexibility and clears on input change", async ({ page }) => {
+  const serviceUrl = process.env.CONTRACTTWIN_CORE_URL ?? "http://127.0.0.1:8080";
+  const apiKey = process.env.CONTRACTTWIN_API_KEY ?? "e2e-reading-key";
+  const configDir = path.resolve(__dirname, "..");
+  const fixturesDir = path.resolve(configDir, "..", "contracttwin", "tests", "fixtures");
+  const artifactsDir = "/opt/cursor/artifacts";
+
+  const msaDocId = "00000000-0000-4000-8000-0000000000f1";
+  const amendDocId = "00000000-0000-4000-8000-0000000000f2";
+
+  const harborlineBase = readFileSync(path.join(fixturesDir, "harborline_msa.txt"), "utf8");
+  const harborlineAmendment = readFileSync(path.join(fixturesDir, "harborline_amendment_1.txt"), "utf8");
+
+  const texts: Record<string, string> = {
+    [msaDocId]: harborlineBase,
+    [amendDocId]: harborlineAmendment,
+  };
+
+  const docs = [
+    [msaDocId, "harborline_msa.txt", "MSA"],
+    [amendDocId, "harborline_amendment_1.txt", "AMENDMENT"],
+  ].map(([id, filename, document_type]) => ({
+    id,
+    filename,
+    document_type,
+    extraction_method: "PLAIN_TEXT",
+    extraction_status: "EXTRACTED",
+    integrity_status: "SERVER_VERIFIED",
+    security_scan_status: "CLEAN",
+    deletion_status: "ACTIVE",
+    source_status: "EXECUTED",
+  }));
+
+  const readingDocs: MatterReadingDocument[] = docs.map((doc) => ({
+    id: doc.id,
+    filename: doc.filename,
+    documentType: doc.document_type,
+    extractionMethod: doc.extraction_method,
+    extractionStatus: doc.extraction_status,
+    integrityStatus: doc.integrity_status,
+    securityScanStatus: doc.security_scan_status,
+    deletionStatus: doc.deletion_status,
+    sourceStatus: doc.source_status,
+  }));
+
+  const projectScenarioCitation = (
+    citation: { document_id: string; document_name: string; section: string | null; quote: string } | null,
+    documents: Array<{ id: string; filename: string; serviceName: string }>,
+  ) => {
+    if (!citation) return null;
+    return projectReadingCitations([citation], documents)[0] ?? null;
+  };
+
+  await page.setViewportSize({ width: 1280, height: 1800 });
+  await page.route(`**/api/matters/${matterId}/documents`, (route) =>
+    route.fulfill({ json: { ok: true, mode: "database", documents: docs } }),
+  );
+  await page.route(`**/api/matters/${matterId}/reading/snapshots`, (route) =>
+    route.fulfill({
+      json: { ok: true, relianceRecord: false, approval: false, disclaimer: "Saved reading snapshot — not an approval.", snapshots: [] },
+    }),
+  );
+
+  const fulfillReading = async (route: { request: () => { postDataJSON: () => unknown }; fulfill: (response: { json: unknown }) => Promise<void> }) => {
+    const body = route.request().postDataJSON() as { baseDocumentId: string; amendmentDocumentIds?: string[] };
+    const req = buildMatterReadingRequest({
+      documents: readingDocs,
+      chunksByDocumentId: new Map(Object.entries(texts).map(([id, text]) => [id, [text]])),
+      baseDocumentId: body.baseDocumentId,
+      amendmentDocumentIds: body.amendmentDocumentIds ?? [],
+    });
+    const analysis = await analyzeAgreementText(
+      serviceUrl,
+      { agreement_key: `e2e-forecast-scenario-reading:${matterId}`, base: req.base, amendments: req.amendments },
+      { apiKey },
+    );
+    await route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        analysisId: analysis.analysis_id,
+        engineVersion: analysis.engine_version,
+        documentShas: (body.amendmentDocumentIds ?? []).concat(body.baseDocumentId).map((documentId) => ({
+          documentId,
+          serverSha256: "a".repeat(64),
+        })),
+        readingBindingToken: "e".repeat(64),
+        disclaimer: analysis.disclaimer,
+        notes: req.notes,
+        warnings: analysis.warnings,
+        operativeStatusUncertain: analysis.warnings.length > 0 || req.notes.length > 0,
+        documents: req.documents,
+        facts: projectReadingFacts(analysis, req.documents),
+        calendar: projectReadingCalendar(analysis, req.documents),
+        deadlines: projectReadingDeadlines(analysis, req.documents),
+        exposure: analysis.exposure,
+        impacts: analysis.exposure.domains.flatMap((domain) =>
+          domain.impacts.map((impact) => ({
+            domain: domain.domain,
+            area: impact.area,
+            summary: impact.summary,
+            amount: impact.amount,
+            determination: impact.determination,
+            kind: impact.kind,
+            citations: projectReadingCitations(impact.citations, req.documents),
+            source_fact_ids: impact.source_fact_ids,
+          })),
+        ),
+      },
+    });
+  };
+
+  await page.route(`**/api/matters/${matterId}/reading/forecast-scenario`, async (route) => {
+    const body = route.request().postDataJSON() as {
+      baseDocumentId: string;
+      amendmentDocumentIds?: string[];
+      product: string;
+      forecastUnits: string;
+      proposedReductionUnits: string;
+      timing: "outside_firm_period" | "inside_firm_period";
+      uniqueMaterialsActualCostUsd?: string;
+      finishedGoodsUnits?: string;
+    };
+    const req = buildMatterReadingRequest({
+      documents: readingDocs,
+      chunksByDocumentId: new Map(Object.entries(texts).map(([id, text]) => [id, [text]])),
+      baseDocumentId: body.baseDocumentId,
+      amendmentDocumentIds: body.amendmentDocumentIds ?? [],
+    });
+    const scenario = await runForecastScenario(
+      serviceUrl,
+      {
+        agreement_key: `e2e-forecast-scenario:${matterId}`,
+        base: req.base,
+        amendments: req.amendments,
+        product: body.product,
+        forecast_units: body.forecastUnits,
+        proposed_reduction_units: body.proposedReductionUnits,
+        timing: body.timing,
+        unique_materials_actual_cost_usd: body.uniqueMaterialsActualCostUsd ?? null,
+        finished_goods_units: body.finishedGoodsUnits ? Number(body.finishedGoodsUnits) : null,
+      },
+      { apiKey },
+    );
+    await route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        notes: req.notes,
+        documents: req.documents,
+        scenario: {
+          determination: scenario.determination,
+          status: scenario.status,
+          reason: scenario.reason,
+          product: scenario.product,
+          forecastUnits: scenario.forecast_units,
+          proposedReductionUnits: scenario.proposed_reduction_units,
+          timing: scenario.timing,
+          firmPeriodDays: scenario.firm_period_days,
+          flexibilityPercent: scenario.flexibility_percent,
+          allowedReductionUnits: scenario.allowed_reduction_units,
+          reductionWithinFlexibility: scenario.reduction_within_flexibility,
+          reductionBeyondFlexibility: scenario.reduction_beyond_flexibility,
+          remainingForecastUnits: scenario.remaining_forecast_units,
+          contractUnitPrice: scenario.contract_unit_price,
+          forecastRevenueRemoved: scenario.forecast_revenue_removed,
+          revenueBeyondFlexibility: scenario.revenue_beyond_flexibility,
+          uniqueMaterialsValue: scenario.unique_materials_value,
+          finishedGoodsValue: scenario.finished_goods_value,
+          combinedEoValue: scenario.combined_eo_value,
+          eoTriggerMet: scenario.eo_trigger_met,
+          eoTriggerNote: scenario.eo_trigger_note,
+          standardMaterialsNote: scenario.standard_materials_note,
+          priceWithheldReason: scenario.price_withheld_reason,
+          eoWithheldReason: scenario.eo_withheld_reason,
+          flexibilityCitation: projectScenarioCitation(scenario.flexibility_citation, req.documents),
+          firmPeriodCitation: projectScenarioCitation(scenario.firm_period_citation, req.documents),
+          ncnrPurchaseCitation: projectScenarioCitation(scenario.ncnr_purchase_citation, req.documents),
+          priceCitation: projectScenarioCitation(scenario.price_citation, req.documents),
+          eoCitation: projectScenarioCitation(scenario.eo_citation, req.documents),
+          standardMaterialsCitation: projectScenarioCitation(scenario.standard_materials_citation, req.documents),
+          assumptionLabel: scenario.assumption_label,
+          scenarioNote: scenario.scenario_note,
+          noticePointer: scenario.notice_pointer,
+        },
+      },
+    });
+  });
+
+  await page.route(`**/api/matters/${matterId}/reading`, async (route) => {
+    if (route.request().url().endsWith("/reading/forecast-scenario")) {
+      await route.fallback();
+      return;
+    }
+    await fulfillReading(route);
+  });
+
+  const saveVerifiedScreenshot = async (filename: string) => {
+    const outPath = path.resolve(artifactsDir, filename);
+    await rm(outPath, { force: true });
+    await page.getByTestId("matter-reading-forecast-scenario").screenshot({ path: outPath });
+    const fileStat = await stat(outPath);
+    expect(fileStat.isFile(), `${filename} is missing`).toBe(true);
+    expect(fileStat.size, `${filename} is empty`).toBeGreaterThan(0);
+  };
+
+  await page.goto(`/matters/${matterId}`);
+
+  // CT-05-AC1: Harborline base, outside Firm Period, 10,000 / 1,500 and 2,000
+  await page.getByTestId("reading-base").selectOption(msaDocId);
+  await page.getByTestId("read-documents").click();
+  await expect(page.getByTestId("matter-reading-forecast-scenario")).toBeVisible();
+  await page.getByTestId("forecast-scenario-product").fill("NW-100");
+  await page.getByTestId("forecast-scenario-forecast").fill("10000");
+  await page.getByTestId("forecast-scenario-reduction").fill("1500");
+  await page.getByTestId("forecast-scenario-timing").selectOption("outside_firm_period");
+  await page.getByTestId("forecast-scenario-submit").click();
+  await expect(page.getByTestId("forecast-scenario-assumption")).toContainText('Assumption — "Your inputs, not from the contract"');
+  await expect(page.getByTestId("forecast-scenario-note")).toContainText(
+    "One reduction to the forecast outside the Firm Period. Forecast revenue removed and E&O inventory value are separate figures",
+  );
+  await expect(page.getByTestId("forecast-scenario-firm-days")).toHaveText("90 days");
+  await expect(page.getByTestId("forecast-scenario-flexibility")).toHaveText("20%");
+  await expect(page.getByTestId("forecast-scenario-allowed")).toHaveText("2000");
+  await expect(page.getByTestId("forecast-scenario-beyond")).toHaveText("0");
+  await expect(page.getByTestId("forecast-scenario-status")).toHaveText("Within stated flexibility");
+  await saveVerifiedScreenshot("ct05-ac1-harborline-1500-within-flexibility.png");
+
+  await page.getByTestId("forecast-scenario-reduction").fill("2000");
+  await page.getByTestId("forecast-scenario-unique-cost").fill("4500.00");
+  await page.getByTestId("forecast-scenario-finished-goods").fill("400");
+  await page.getByTestId("forecast-scenario-submit").click();
+  await expect(page.getByTestId("forecast-scenario-status")).toHaveText("Within stated flexibility");
+  await expect(page.getByTestId("forecast-scenario-revenue-removed")).toHaveText("USD 24,800.00");
+  await expect(page.getByTestId("forecast-scenario-eo-trigger-note")).toContainText("not met");
+  await expect(page.getByTestId("forecast-scenario-combined-eo")).toHaveCount(0);
+  await expect(page.getByTestId("forecast-scenario-eo-trigger-note")).not.toContainText("owes nothing");
+
+  // CT-05-AC2: base + Amendment No. 1, 10,000 / 3,000 exceeds with E&O
+  await page.getByLabel("harborline_amendment_1.txt", { exact: true }).check();
+  await page.getByTestId("read-documents").click();
+  await page.getByTestId("forecast-scenario-product").fill("NW-100");
+  await page.getByTestId("forecast-scenario-forecast").fill("10000");
+  await page.getByTestId("forecast-scenario-reduction").fill("3000");
+  await page.getByTestId("forecast-scenario-timing").selectOption("outside_firm_period");
+  await page.getByTestId("forecast-scenario-unique-cost").fill("4500.00");
+  await page.getByTestId("forecast-scenario-finished-goods").fill("400");
+  await page.getByTestId("forecast-scenario-submit").click();
+  await expect(page.getByTestId("forecast-scenario-firm-days")).toHaveText("120 days");
+  await expect(page.getByTestId("forecast-scenario-allowed")).toHaveText("2000");
+  await expect(page.getByTestId("forecast-scenario-within")).toHaveText("2000");
+  await expect(page.getByTestId("forecast-scenario-beyond")).toHaveText("1000");
+  await expect(page.getByTestId("forecast-scenario-remaining")).toHaveText("7000");
+  await expect(page.getByTestId("forecast-scenario-status")).toHaveText("Exceeds stated flexibility");
+  await expect(page.getByTestId("forecast-scenario-revenue-removed")).toHaveText("USD 37,200.00");
+  await expect(page.getByTestId("forecast-scenario-revenue-beyond")).toHaveText("USD 12,400.00");
+  await expect(page.getByTestId("forecast-scenario-unique-value")).toHaveText("USD 4,500.00");
+  await expect(page.getByTestId("forecast-scenario-finished-value")).toHaveText("USD 4,960.00");
+  await expect(page.getByTestId("forecast-scenario-combined-eo")).toHaveText("USD 9,460.00");
+  await expect(page.getByTestId("forecast-scenario-standard-materials")).toHaveText("Standard materials: not calculated");
+  await expect(page.getByTestId("forecast-scenario-firm-quote")).toContainText("harborline_amendment_1.txt");
+  await expect(page.getByTestId("forecast-scenario-firm-quote")).toContainText("120");
+  await saveVerifiedScreenshot("ct05-ac2-harborline-amendment-exceeds-eo.png");
+
+  // CT-05-AC4(f): inside Firm Period on base + Amendment No. 1
+  await page.getByTestId("forecast-scenario-timing").selectOption("inside_firm_period");
+  await page.getByTestId("forecast-scenario-submit").click();
+  await expect(page.getByTestId("forecast-scenario-undetermined")).toContainText("Cannot be determined");
+  await expect(page.getByTestId("forecast-scenario-undetermined")).toContainText("120-day");
+  await expect(page.getByTestId("forecast-scenario-supported")).toHaveCount(0);
+  await saveVerifiedScreenshot("ct05-ac4f-inside-firm-period-cannot-be-determined.png");
+
+  // CT-05-AC5: changing an input clears the displayed result
+  await page.getByTestId("forecast-scenario-timing").selectOption("outside_firm_period");
+  await page.getByTestId("forecast-scenario-submit").click();
+  await expect(page.getByTestId("forecast-scenario-result")).toBeVisible();
+  await page.getByTestId("forecast-scenario-reduction").fill("2500");
+  await expect(page.getByTestId("forecast-scenario-result")).toHaveCount(0);
+  await saveVerifiedScreenshot("ct05-ac5-cleared-on-input-change.png");
 });

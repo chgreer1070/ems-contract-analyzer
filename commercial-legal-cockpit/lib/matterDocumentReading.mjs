@@ -142,6 +142,114 @@ export function parsePriceScenarioInputs(body) {
   };
 }
 
+/**
+ * Product, forecast, reduction, timing, and optional inventory inputs for a temporary forecast scenario.
+ * The cockpit does no money or unit arithmetic — it only validates the shape of the inputs.
+ */
+export function parseForecastScenarioInputs(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) fail("JSON object required.", 400);
+  const product = body.product;
+  if (typeof product !== "string" || !product.trim()) fail("Choose a product.", 400);
+
+  const forecastUnits = parsePositiveWholeUnits(body.forecastUnits, "Enter a forecast in whole units.");
+  const proposedReductionUnits = parsePositiveWholeUnits(
+    body.proposedReductionUnits,
+    "Enter a proposed reduction in whole units.",
+  );
+  if (proposedReductionUnits > forecastUnits) {
+    fail("The proposed reduction cannot be greater than the forecast.", 400);
+  }
+
+  const timing = body.timing;
+  if (timing !== "outside_firm_period" && timing !== "inside_firm_period") {
+    fail("Choose whether the reduction is outside or inside the Firm Period.", 400);
+  }
+
+  let uniqueMaterialsActualCostUsd = null;
+  if (
+    Object.prototype.hasOwnProperty.call(body, "uniqueMaterialsActualCostUsd") &&
+    body.uniqueMaterialsActualCostUsd !== null &&
+    body.uniqueMaterialsActualCostUsd !== undefined &&
+    body.uniqueMaterialsActualCostUsd !== ""
+  ) {
+    uniqueMaterialsActualCostUsd = parseUsdCost(
+      body.uniqueMaterialsActualCostUsd,
+      "Unique materials actual cost must be a non-negative USD amount with at most two decimals.",
+    );
+  }
+
+  let finishedGoodsUnits = null;
+  if (
+    Object.prototype.hasOwnProperty.call(body, "finishedGoodsUnits") &&
+    body.finishedGoodsUnits !== null &&
+    body.finishedGoodsUnits !== undefined &&
+    body.finishedGoodsUnits !== ""
+  ) {
+    finishedGoodsUnits = parseNonNegativeWholeUnits(
+      body.finishedGoodsUnits,
+      "Finished goods units must be a whole number from 0 through the proposed reduction.",
+    );
+    if (finishedGoodsUnits > proposedReductionUnits) {
+      fail("Finished goods units cannot be greater than the proposed reduction.", 400);
+    }
+  }
+
+  return {
+    product: product.trim(),
+    forecastUnits,
+    proposedReductionUnits,
+    timing,
+    uniqueMaterialsActualCostUsd,
+    finishedGoodsUnits,
+  };
+}
+
+function parsePositiveWholeUnits(raw, message) {
+  if (raw === null || raw === undefined || raw === "") fail(message, 400);
+  if (typeof raw === "boolean") fail(message, 400);
+  if (typeof raw === "number") {
+    if (!Number.isInteger(raw) || raw <= 0) fail(message, 400);
+    return raw;
+  }
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (!/^\d+$/.test(text) || Number(text) <= 0) fail(message, 400);
+    return Number(text);
+  }
+  fail(message, 400);
+}
+
+function parseNonNegativeWholeUnits(raw, message) {
+  if (raw === null || raw === undefined || raw === "") fail(message, 400);
+  if (typeof raw === "boolean") fail(message, 400);
+  if (typeof raw === "number") {
+    if (!Number.isInteger(raw) || raw < 0) fail(message, 400);
+    return raw;
+  }
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (!/^\d+$/.test(text)) fail(message, 400);
+    return Number(text);
+  }
+  fail(message, 400);
+}
+
+function parseUsdCost(raw, message) {
+  if (typeof raw === "boolean") fail(message, 400);
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw < 0) fail(message, 400);
+    const text = String(raw);
+    if (!/^\d+(?:\.\d{1,2})?$/.test(text)) fail(message, 400);
+    return text;
+  }
+  if (typeof raw === "string") {
+    const text = raw.trim();
+    if (!/^\d+(?:\.\d{1,2})?$/.test(text)) fail(message, 400);
+    return text;
+  }
+  fail(message, 400);
+}
+
 export function assertReadable(document) {
   if (document.deletionStatus !== "ACTIVE") fail(`${document.filename} is not an active source file.`);
   if (document.securityScanStatus !== "CLEAN") fail(`${document.filename} has not passed the security scan.`);

@@ -53,6 +53,42 @@ type PriceScenarioResult = {
   noticePointer: string;
 };
 
+type ForecastScenarioResult = {
+  determination: "supported" | "cannot_be_determined";
+  status: "Within stated flexibility" | "Exceeds stated flexibility" | null;
+  reason: string | null;
+  product: string;
+  forecastUnits: string;
+  proposedReductionUnits: string;
+  timing: "outside_firm_period" | "inside_firm_period";
+  firmPeriodDays: number | null;
+  flexibilityPercent: string | null;
+  allowedReductionUnits: string | null;
+  reductionWithinFlexibility: string | null;
+  reductionBeyondFlexibility: string | null;
+  remainingForecastUnits: string | null;
+  contractUnitPrice: string | null;
+  forecastRevenueRemoved: string | null;
+  revenueBeyondFlexibility: string | null;
+  uniqueMaterialsValue: string | null;
+  finishedGoodsValue: string | null;
+  combinedEoValue: string | null;
+  eoTriggerMet: boolean | null;
+  eoTriggerNote: string | null;
+  standardMaterialsNote: string | null;
+  priceWithheldReason: string | null;
+  eoWithheldReason: string | null;
+  flexibilityCitation: PriceScenarioCitation | null;
+  firmPeriodCitation: PriceScenarioCitation | null;
+  ncnrPurchaseCitation: PriceScenarioCitation | null;
+  priceCitation: PriceScenarioCitation | null;
+  eoCitation: PriceScenarioCitation | null;
+  standardMaterialsCitation: PriceScenarioCitation | null;
+  assumptionLabel: string;
+  scenarioNote: string;
+  noticePointer: string;
+};
+
 type ReadingImpact = {
   kind: "fact" | "inference" | "assumption" | null;
   citations: ReadingFact["citations"];
@@ -187,13 +223,21 @@ function needsTypedQuarterEndInput(deadlines: ReadingDeadline[]): boolean {
   return hasUndatedNamedRule && !hasDatedEo;
 }
 
-function namedProductsFromReading(facts: ReadingFact[]): string[] {
+function namedProductsFromReading(
+  facts: ReadingFact[],
+  options?: { requireUnitPrice?: boolean },
+): string[] {
+  const requireUnitPrice = options?.requireUnitPrice === true;
   const products = new Set<string>();
   for (const fact of facts) {
     const sku = fact.attributes?.sku;
-    if (typeof sku === "string" && sku.trim() && fact.attributes?.unit_price != null) {
-      products.add(sku.trim());
+    if (typeof sku !== "string" || !sku.trim()) {
+      continue;
     }
+    if (requireUnitPrice && fact.attributes?.unit_price == null) {
+      continue;
+    }
+    products.add(sku.trim());
   }
   return [...products].sort();
 }
@@ -341,6 +385,261 @@ function PriceIncreaseScenarioSection({
   );
 }
 
+function ForecastReductionScenarioSection({
+  products,
+  product,
+  forecastUnits,
+  proposedReduction,
+  timing,
+  uniqueMaterialsCost,
+  finishedGoodsUnits,
+  busy,
+  error,
+  result,
+  onProductChange,
+  onForecastUnitsChange,
+  onProposedReductionChange,
+  onTimingChange,
+  onUniqueMaterialsCostChange,
+  onFinishedGoodsUnitsChange,
+  onSubmit,
+}: {
+  products: string[];
+  product: string;
+  forecastUnits: string;
+  proposedReduction: string;
+  timing: "" | "outside_firm_period" | "inside_firm_period";
+  uniqueMaterialsCost: string;
+  finishedGoodsUnits: string;
+  busy: boolean;
+  error: string | null;
+  result: ForecastScenarioResult | null;
+  onProductChange: (value: string) => void;
+  onForecastUnitsChange: (value: string) => void;
+  onProposedReductionChange: (value: string) => void;
+  onTimingChange: (value: "" | "outside_firm_period" | "inside_firm_period") => void;
+  onUniqueMaterialsCostChange: (value: string) => void;
+  onFinishedGoodsUnitsChange: (value: string) => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <div data-testid="matter-reading-forecast-scenario" style={{ margin: "0 0 14px" }}>
+      <h3 style={{ margin: "0 0 6px", fontSize: 16 }}>Check a forecast reduction</h3>
+      <p style={{ margin: "0 0 10px", fontSize: 13, color: "#3d4a55" }}>
+        Temporary scenario only. It is not saved, not a claim, and not an approval.
+      </p>
+      <div style={{ display: "grid", gap: 8, maxWidth: 420 }}>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Product
+          <input
+            data-testid="forecast-scenario-product"
+            list="forecast-scenario-product-options"
+            type="text"
+            placeholder={products.length === 0 ? "Enter a product (for example NW-100)" : "Choose or enter a product"}
+            value={product}
+            onChange={(event) => onProductChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          />
+          {products.length > 0 ? (
+            <datalist id="forecast-scenario-product-options">
+              {products.map((sku) => (
+                <option key={sku} value={sku} />
+              ))}
+            </datalist>
+          ) : null}
+        </label>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Forecast units
+          <input
+            data-testid="forecast-scenario-forecast"
+            type="text"
+            inputMode="numeric"
+            placeholder="10000"
+            value={forecastUnits}
+            onChange={(event) => onForecastUnitsChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          />
+        </label>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Proposed reduction (units)
+          <input
+            data-testid="forecast-scenario-reduction"
+            type="text"
+            inputMode="numeric"
+            placeholder="1500"
+            value={proposedReduction}
+            onChange={(event) => onProposedReductionChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          />
+        </label>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Timing
+          <select
+            data-testid="forecast-scenario-timing"
+            value={timing}
+            onChange={(event) => onTimingChange(event.target.value as "" | "outside_firm_period" | "inside_firm_period")}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          >
+            <option value="">Choose timing</option>
+            <option value="outside_firm_period">Outside the Firm Period</option>
+            <option value="inside_firm_period">Inside the Firm Period</option>
+          </select>
+        </label>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Unique materials actual cost (USD, optional)
+          <input
+            data-testid="forecast-scenario-unique-cost"
+            type="text"
+            inputMode="decimal"
+            placeholder="4500.00"
+            value={uniqueMaterialsCost}
+            onChange={(event) => onUniqueMaterialsCostChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          />
+        </label>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Finished goods units (optional)
+          <input
+            data-testid="forecast-scenario-finished-goods"
+            type="text"
+            inputMode="numeric"
+            placeholder="400"
+            value={finishedGoodsUnits}
+            onChange={(event) => onFinishedGoodsUnitsChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          />
+        </label>
+        <button
+          type="button"
+          data-testid="forecast-scenario-submit"
+          disabled={busy || !product || !forecastUnits.trim() || !proposedReduction.trim() || !timing}
+          onClick={onSubmit}
+          style={{ padding: "9px 13px", border: "1px solid #17212b", borderRadius: 8, background: "white", color: "#17212b", fontWeight: 800, width: "fit-content" }}
+        >
+          {busy ? "Checking…" : "Check this reduction"}
+        </button>
+      </div>
+      {error ? (
+        <p data-testid="forecast-scenario-error" role="alert" style={{ margin: "10px 0 0", fontSize: 13, color: "#8a1f11" }}>
+          {error}
+        </p>
+      ) : null}
+      {result ? (
+        <div data-testid="forecast-scenario-result" style={{ marginTop: 12, padding: "10px 12px", border: "1px solid #e0e5ea", borderRadius: 8 }}>
+          <p data-testid="forecast-scenario-assumption" style={{ margin: "0 0 6px", fontWeight: 700 }}>
+            {result.assumptionLabel}
+          </p>
+          <p data-testid="forecast-scenario-note" style={{ margin: "0 0 8px", fontSize: 13, color: "#3d4a55" }}>
+            {result.scenarioNote}
+          </p>
+          <p data-testid="forecast-scenario-notice-pointer" style={{ margin: "0 0 8px", fontSize: 13, color: "#3d4a55" }}>
+            {result.noticePointer}
+          </p>
+          {result.determination === "cannot_be_determined" ? (
+            <p data-testid="forecast-scenario-undetermined" style={{ margin: 0 }}>
+              Cannot be determined — {result.reason}
+            </p>
+          ) : (
+            <div data-testid="forecast-scenario-supported" style={{ display: "grid", gap: 4, fontSize: 14 }}>
+              <div>Firm Period: <strong data-testid="forecast-scenario-firm-days">{result.firmPeriodDays} days</strong></div>
+              <div>Flexibility: <strong data-testid="forecast-scenario-flexibility">{result.flexibilityPercent}%</strong></div>
+              <div>Allowed reduction: <strong data-testid="forecast-scenario-allowed">{result.allowedReductionUnits}</strong></div>
+              <div>Within flexibility: <strong data-testid="forecast-scenario-within">{result.reductionWithinFlexibility}</strong></div>
+              <div>Beyond flexibility: <strong data-testid="forecast-scenario-beyond">{result.reductionBeyondFlexibility}</strong></div>
+              <div>Remaining forecast: <strong data-testid="forecast-scenario-remaining">{result.remainingForecastUnits}</strong></div>
+              <div>Status: <strong data-testid="forecast-scenario-status">{result.status}</strong></div>
+              {result.contractUnitPrice ? (
+                <div>Contract unit price: <strong data-testid="forecast-scenario-unit-price">{result.contractUnitPrice}</strong></div>
+              ) : null}
+              {result.forecastRevenueRemoved ? (
+                <div>Forecast revenue removed: <strong data-testid="forecast-scenario-revenue-removed">{result.forecastRevenueRemoved}</strong></div>
+              ) : null}
+              {result.revenueBeyondFlexibility ? (
+                <div>Revenue for units beyond flexibility: <strong data-testid="forecast-scenario-revenue-beyond">{result.revenueBeyondFlexibility}</strong></div>
+              ) : null}
+              {result.priceWithheldReason ? (
+                <div data-testid="forecast-scenario-price-withheld">Price dollars withheld — {result.priceWithheldReason}</div>
+              ) : null}
+              {result.eoTriggerNote ? (
+                <div data-testid="forecast-scenario-eo-trigger-note">{result.eoTriggerNote}</div>
+              ) : null}
+              {result.uniqueMaterialsValue ? (
+                <div>Unique materials value: <strong data-testid="forecast-scenario-unique-value">{result.uniqueMaterialsValue}</strong></div>
+              ) : null}
+              {result.finishedGoodsValue ? (
+                <div>Finished goods value: <strong data-testid="forecast-scenario-finished-value">{result.finishedGoodsValue}</strong></div>
+              ) : null}
+              {result.combinedEoValue ? (
+                <div>Combined E&O inventory value: <strong data-testid="forecast-scenario-combined-eo">{result.combinedEoValue}</strong></div>
+              ) : null}
+              {result.eoWithheldReason ? (
+                <div data-testid="forecast-scenario-eo-withheld">E&O dollars withheld — {result.eoWithheldReason}</div>
+              ) : null}
+              {result.standardMaterialsNote ? (
+                <div data-testid="forecast-scenario-standard-materials">{result.standardMaterialsNote}</div>
+              ) : null}
+            </div>
+          )}
+          {result.flexibilityCitation ? (
+            <blockquote data-testid="forecast-scenario-flexibility-quote" style={{ marginTop: 8 }}>
+              {result.flexibilityCitation.quote}
+              <footer>
+                {result.flexibilityCitation.originalFilename}
+                {result.flexibilityCitation.section ? ` · Section ${result.flexibilityCitation.section}` : ""}
+              </footer>
+            </blockquote>
+          ) : null}
+          {result.firmPeriodCitation ? (
+            <blockquote data-testid="forecast-scenario-firm-quote" style={{ marginTop: 8 }}>
+              {result.firmPeriodCitation.quote}
+              <footer>
+                {result.firmPeriodCitation.originalFilename}
+                {result.firmPeriodCitation.section ? ` · Section ${result.firmPeriodCitation.section}` : ""}
+              </footer>
+            </blockquote>
+          ) : null}
+          {result.ncnrPurchaseCitation ? (
+            <blockquote data-testid="forecast-scenario-ncnr-quote" style={{ marginTop: 8 }}>
+              {result.ncnrPurchaseCitation.quote}
+              <footer>
+                {result.ncnrPurchaseCitation.originalFilename}
+                {result.ncnrPurchaseCitation.section ? ` · Section ${result.ncnrPurchaseCitation.section}` : ""}
+              </footer>
+            </blockquote>
+          ) : null}
+          {result.priceCitation ? (
+            <blockquote data-testid="forecast-scenario-price-quote" style={{ marginTop: 8 }}>
+              {result.priceCitation.quote}
+              <footer>
+                {result.priceCitation.originalFilename}
+                {result.priceCitation.section ? ` · Section ${result.priceCitation.section}` : ""}
+              </footer>
+            </blockquote>
+          ) : null}
+          {result.eoCitation ? (
+            <blockquote data-testid="forecast-scenario-eo-quote" style={{ marginTop: 8 }}>
+              {result.eoCitation.quote}
+              <footer>
+                {result.eoCitation.originalFilename}
+                {result.eoCitation.section ? ` · Section ${result.eoCitation.section}` : ""}
+              </footer>
+            </blockquote>
+          ) : null}
+          {result.standardMaterialsCitation ? (
+            <blockquote data-testid="forecast-scenario-standard-quote" style={{ marginTop: 8 }}>
+              {result.standardMaterialsCitation.quote}
+              <footer>
+                {result.standardMaterialsCitation.originalFilename}
+                {result.standardMaterialsCitation.section ? ` · Section ${result.standardMaterialsCitation.section}` : ""}
+              </footer>
+            </blockquote>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function NoticeDeadlinesSection({
   deadlines,
   typedQuarterEnd,
@@ -446,7 +745,9 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [baseId, setBaseId] = useState("");
   const [amendmentIds, setAmendmentIds] = useState<string[]>([]);
-  const [busyTarget, setBusyTarget] = useState<"reading" | "deadlines" | "typed-quarter-end" | "price-scenario" | null>(null);
+  const [busyTarget, setBusyTarget] = useState<
+    "reading" | "deadlines" | "typed-quarter-end" | "price-scenario" | "forecast-scenario" | null
+  >(null);
   const [reading, setReading] = useState<ReadingResponse | null>(null);
   const [snapshots, setSnapshots] = useState<SavedReadingSnapshot[]>([]);
   const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
@@ -460,8 +761,17 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [priceQuantity, setPriceQuantity] = useState("");
   const [priceScenario, setPriceScenario] = useState<PriceScenarioResult | null>(null);
   const [priceScenarioError, setPriceScenarioError] = useState<string | null>(null);
+  const [forecastProduct, setForecastProduct] = useState("");
+  const [forecastUnits, setForecastUnits] = useState("");
+  const [forecastReduction, setForecastReduction] = useState("");
+  const [forecastTiming, setForecastTiming] = useState<"" | "outside_firm_period" | "inside_firm_period">("");
+  const [forecastUniqueCost, setForecastUniqueCost] = useState("");
+  const [forecastFinishedGoods, setForecastFinishedGoods] = useState("");
+  const [forecastScenario, setForecastScenario] = useState<ForecastScenarioResult | null>(null);
+  const [forecastScenarioError, setForecastScenarioError] = useState<string | null>(null);
   const readingGenerationRef = useRef(0);
   const priceScenarioGenerationRef = useRef(0);
+  const forecastScenarioGenerationRef = useRef(0);
   const activeReadingAnalysisIdRef = useRef<string | null>(null);
   const busy = busyTarget !== null;
 
@@ -478,11 +788,29 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     setBusyTarget((current) => (current === "price-scenario" ? null : current));
   }
 
+  function clearForecastScenario() {
+    forecastScenarioGenerationRef.current += 1;
+    setForecastScenario(null);
+    setForecastScenarioError(null);
+    // An input change invalidates the in-flight request, so it must not leave the page stuck on Checking….
+    setBusyTarget((current) => (current === "forecast-scenario" ? null : current));
+  }
+
   function resetPriceScenarioInputs() {
     clearPriceScenario();
     setPriceProduct("");
     setPriceIncrease("");
     setPriceQuantity("");
+  }
+
+  function resetForecastScenarioInputs() {
+    clearForecastScenario();
+    setForecastProduct("");
+    setForecastUnits("");
+    setForecastReduction("");
+    setForecastTiming("");
+    setForecastUniqueCost("");
+    setForecastFinishedGoods("");
   }
 
   useEffect(() => {
@@ -532,6 +860,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     setDeadlinesReading(null);
     setTypedQuarterEndError(null);
     resetPriceScenarioInputs();
+    resetForecastScenarioInputs();
     try {
       const response = await fetch(`/api/matters/${matterId}/reading`, {
         method: "POST",
@@ -588,6 +917,56 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     }
   }
 
+  async function checkForecastScenario() {
+    const generation = ++forecastScenarioGenerationRef.current;
+    setBusyTarget("forecast-scenario");
+    setForecastScenarioError(null);
+    setForecastScenario(null);
+    try {
+      if (!forecastTiming) throw new Error("Choose whether the reduction is outside or inside the Firm Period.");
+      const payload: {
+        baseDocumentId: string;
+        amendmentDocumentIds: string[];
+        product: string;
+        forecastUnits: string;
+        proposedReductionUnits: string;
+        timing: "outside_firm_period" | "inside_firm_period";
+        uniqueMaterialsActualCostUsd?: string;
+        finishedGoodsUnits?: string;
+      } = {
+        baseDocumentId: baseId,
+        amendmentDocumentIds: amendmentIds,
+        product: forecastProduct,
+        forecastUnits: forecastUnits.trim(),
+        proposedReductionUnits: forecastReduction.trim(),
+        timing: forecastTiming,
+      };
+      if (forecastUniqueCost.trim()) payload.uniqueMaterialsActualCostUsd = forecastUniqueCost.trim();
+      if (forecastFinishedGoods.trim()) payload.finishedGoodsUnits = forecastFinishedGoods.trim();
+      const response = await fetch(`/api/matters/${matterId}/reading/forecast-scenario`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = (await response.json()) as {
+        ok?: boolean;
+        error?: string;
+        scenario?: ForecastScenarioResult;
+        relianceRecord?: boolean;
+        approval?: boolean;
+      };
+      if (!response.ok) throw new Error(body.error || "The forecast scenario could not be completed.");
+      if (generation !== forecastScenarioGenerationRef.current) return;
+      if (!body.scenario) throw new Error("The forecast scenario could not be completed.");
+      setForecastScenario(body.scenario);
+    } catch (reason: unknown) {
+      if (generation !== forecastScenarioGenerationRef.current) return;
+      setForecastScenarioError(reason instanceof Error ? reason.message : "The forecast scenario could not be completed.");
+    } finally {
+      if (generation === forecastScenarioGenerationRef.current) setBusyTarget(null);
+    }
+  }
+
   async function readDeadlines(options?: { typedQuarterEnd?: string }) {
     const typed = options?.typedQuarterEnd;
     readingGenerationRef.current += 1;
@@ -600,6 +979,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       setDeadlinesReading(null);
       setTypedQuarterEndError(null);
       resetPriceScenarioInputs();
+      resetForecastScenarioInputs();
     } else {
       setTypedQuarterEndError(null);
     }
@@ -709,6 +1089,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                   setSaveNote(null);
                   clearTypedQuarterEnd();
                   resetPriceScenarioInputs();
+                  resetForecastScenarioInputs();
                 }}
                 style={{ display: "block", marginTop: 4, padding: 8, maxWidth: 480 }}
               >
@@ -736,6 +1117,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                         setSaveNote(null);
                         clearTypedQuarterEnd();
                         resetPriceScenarioInputs();
+                        resetForecastScenarioInputs();
                         setAmendmentIds((current) =>
                           event.target.checked ? [...current, document.id] : current.filter((id) => id !== document.id),
                         );
@@ -801,7 +1183,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
             </button>
             {saveNote ? <p data-testid="reading-snapshot-saved">{saveNote}</p> : null}
             <PriceIncreaseScenarioSection
-              products={namedProductsFromReading(reading.facts)}
+              products={namedProductsFromReading(reading.facts, { requireUnitPrice: true })}
               product={priceProduct}
               proposedIncrease={priceIncrease}
               quantity={priceQuantity}
@@ -821,6 +1203,43 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                 setPriceQuantity(value);
               }}
               onSubmit={() => void checkPriceScenario()}
+            />
+            <ForecastReductionScenarioSection
+              products={namedProductsFromReading(reading.facts, { requireUnitPrice: false })}
+              product={forecastProduct}
+              forecastUnits={forecastUnits}
+              proposedReduction={forecastReduction}
+              timing={forecastTiming}
+              uniqueMaterialsCost={forecastUniqueCost}
+              finishedGoodsUnits={forecastFinishedGoods}
+              busy={busyTarget === "forecast-scenario"}
+              error={forecastScenarioError}
+              result={forecastScenario}
+              onProductChange={(value) => {
+                clearForecastScenario();
+                setForecastProduct(value);
+              }}
+              onForecastUnitsChange={(value) => {
+                clearForecastScenario();
+                setForecastUnits(value);
+              }}
+              onProposedReductionChange={(value) => {
+                clearForecastScenario();
+                setForecastReduction(value);
+              }}
+              onTimingChange={(value) => {
+                clearForecastScenario();
+                setForecastTiming(value);
+              }}
+              onUniqueMaterialsCostChange={(value) => {
+                clearForecastScenario();
+                setForecastUniqueCost(value);
+              }}
+              onFinishedGoodsUnitsChange={(value) => {
+                clearForecastScenario();
+                setForecastFinishedGoods(value);
+              }}
+              onSubmit={() => void checkForecastScenario()}
             />
             <ul>
               {reading.facts.map((fact) => (
