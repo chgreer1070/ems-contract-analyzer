@@ -982,3 +982,76 @@ def test_ct05_manufacturer_liable_eo_withholds_inventory_value() -> None:
     assert result.finished_goods_value is None
     assert result.eo_withheld_reason is not None
     assert "affirmatively assign customer liability" in result.eo_withheld_reason
+
+
+def test_ct05_manufacturer_may_reduce_cannot_be_determined() -> None:
+    manufacturer_flex = HARBORLINE_BASE.replace(
+        "3.3 Flexibility. Customer may reduce",
+        "3.3 Flexibility. Manufacturer may reduce",
+    )
+    result = run_forecast_scenario(
+        _base_only(manufacturer_flex),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.forecast_revenue_removed is None
+    assert result.combined_eo_value is None
+    assert result.eo_trigger_met is None
+    assert "affirmatively grant the customer" in (result.reason or "")
+
+
+def test_ct05_unapplied_firm_period_section_1_2_cannot_be_determined() -> None:
+    amendment = (
+        'This Amendment No. 12 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. Section 1.2 of the Agreement is amended by increasing the period to one hundred twenty (120) days.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    result = run_forecast_scenario(
+        _with_amendment(amendment, "Amendment No. 12"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.firm_period_days is None
+    assert result.combined_eo_value is None
+    assert "was not applied" in (result.reason or "")
+    assert "Firm Period" in (result.reason or "")
+
+
+def test_ct05_unapplied_firm_period_section_3_1_cannot_be_determined() -> None:
+    amendment = (
+        'This Amendment No. 13 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. Section 3.1 of the Agreement is amended by increasing the period to one hundred twenty (120) days.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    result = run_forecast_scenario(
+        _with_amendment(amendment, "Amendment No. 13"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.firm_period_days is None
+    assert result.combined_eo_value is None
+    assert "was not applied" in (result.reason or "")
+    assert "Firm Period" in (result.reason or "")

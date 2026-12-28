@@ -47,17 +47,28 @@ _COST_SCALE = Decimal("0.01")
 _DOWNSIDE = re.compile(r"\breduc(?:e|es|ed|ing|tion)?\b", re.IGNORECASE)
 _OUTSIDE_FIRM = re.compile(r"\boutside\s+the\s+firm\s+period\b", re.IGNORECASE)
 _UPSIDE_ONLY = re.compile(r"\bupside\b|\bincrease\b|\babove\s+the\b", re.IGNORECASE)
-_AFFIRMATIVE_REDUCE = re.compile(
-    r"\b(?:may|can|shall\s+be\s+(?:entitled|permitted)\s+to|"
+# Customer-side forecast-reduction permission only. Manufacturer/Supplier rights
+# are not treated as support for the customer forecast-reduction scenario.
+_CUSTOMER_SIDE_PARTY = r"(?:the\s+)?(?:customer|buyer|purchaser)"
+_SUPPLIER_SIDE_PARTY = r"(?:the\s+)?(?:manufacturer|supplier|seller|flex|ems(?:\s+provider)?)"
+_REDUCE_PERMISSION = (
+    r"(?:may|can|shall\s+be\s+(?:entitled|permitted)\s+to|"
     r"is\s+(?:entitled|permitted|allowed)\s+to|"
-    r"has\s+(?:the\s+)?right\s+to)\s+reduce\b",
+    r"has\s+(?:the\s+)?right\s+to)\s+reduce"
+)
+_AFFIRMATIVE_REDUCE = re.compile(
+    rf"\b{_CUSTOMER_SIDE_PARTY}\s+{_REDUCE_PERMISSION}\b",
+    re.IGNORECASE,
+)
+_SUPPLIER_REDUCE = re.compile(
+    rf"\b{_SUPPLIER_SIDE_PARTY}\s+{_REDUCE_PERMISSION}\b",
     re.IGNORECASE,
 )
 _NEGATED_REDUCE = re.compile(
-    r"\b(?:may\s+not|shall\s+not|cannot|can\s+not|must\s+not|will\s+not|"
+    rf"\b{_CUSTOMER_SIDE_PARTY}\s+(?:may\s+not|shall\s+not|cannot|can\s+not|must\s+not|will\s+not|"
     r"is\s+not\s+(?:permitted|entitled|allowed)\s+to|"
-    r"not\s+permitted\s+to|"
-    r"no\s+right\s+to|"
+    r"not\s+permitted\s+to)\s+reduc(?:e|ing)\b|"
+    r"\b(?:no\s+right\s+to|"
     r"prohibited\s+from)\s+reduc(?:e|ing)\b",
     re.IGNORECASE,
 )
@@ -129,8 +140,6 @@ _CONDITIONAL_EO = re.compile(
 )
 # Customer-side exposure only. Manufacturer/Supplier/Seller/Flex liability is not
 # treated as support for the customer forecast-reduction E&O scenario.
-_CUSTOMER_SIDE_PARTY = r"(?:the\s+)?(?:customer|buyer|purchaser)"
-_SUPPLIER_SIDE_PARTY = r"(?:the\s+)?(?:manufacturer|supplier|seller|flex|ems(?:\s+provider)?)"
 _EO_LIABILITY_VERB = (
     r"(?:shall\s+be\s+liable|is\s+liable|"
     r"shall\s+be\s+responsible|is\s+responsible|"
@@ -288,6 +297,22 @@ def evaluate_forecast_scenario(
     schedule_reason = _unapplied_flexibility_reason(analysis.warnings)
     if schedule_reason is not None:
         return base.model_copy(update={"reason": schedule_reason})
+    firm_stale = _unapplied_section_reason(
+        analysis.warnings,
+        _operative_attribute_sections(analysis, "ncnr_days"),
+        label="the Firm Period",
+        outcome="the reduction cannot be determined",
+    )
+    if firm_stale is not None:
+        return base.model_copy(update={"reason": firm_stale})
+    flex_stale = _unapplied_section_reason(
+        analysis.warnings,
+        _operative_attribute_sections(analysis, "flexibility_percent"),
+        label="forecast-reduction flexibility",
+        outcome="the reduction cannot be determined",
+    )
+    if flex_stale is not None:
+        return base.model_copy(update={"reason": flex_stale})
 
     flex_fact, flex_reason = _eligible_flexibility(analysis, texts)
     if flex_fact is None:
@@ -462,10 +487,14 @@ def _eligible_flexibility(
             continue
         if not _DOWNSIDE.search(quote) or not _OUTSIDE_FIRM.search(quote):
             continue
-        if _NEGATED_REDUCE.search(quote) or not _AFFIRMATIVE_REDUCE.search(quote):
+        if (
+            _NEGATED_REDUCE.search(quote)
+            or _SUPPLIER_REDUCE.search(quote)
+            or not _AFFIRMATIVE_REDUCE.search(quote)
+        ):
             rejected_reason = (
-                "The cited forecast-flexibility clause does not affirmatively grant a right to reduce "
-                "the forecast, so the reduction cannot be determined."
+                "The cited forecast-flexibility clause does not affirmatively grant the customer a "
+                "right to reduce the forecast, so the reduction cannot be determined."
             )
             continue
         # Product scope before conditional rejection so another product's
@@ -547,7 +576,14 @@ def _eligible_eo_clause(
     document_texts: list[str],
     sku: str | None = None,
 ):
-    stale_eo = _unapplied_eo_reason(analysis.warnings)
+    eo_sections = {
+        section.section
+        for section in analysis.operative_sections
+        if section.operative
+        and section.section
+        and _EO_OR_LIABILITY_CHANGE.search(section.title or "")
+    }
+    stale_eo = _unapplied_eo_reason(analysis.warnings, eo_sections)
     if stale_eo is not None:
         return None, stale_eo
     texts_by_id = _document_texts_by_id(analysis, document_texts)
@@ -972,6 +1008,41 @@ def _ncnr_purchase_citation(analysis: AgreementAnalysis) -> ForecastScenarioCita
     return None
 
 
+_SECTION_NUMBER_IN_WARNING = re.compile(r"\bSection\s+(\d+(?:\.\d+)*)\b", re.IGNORECASE)
+
+
+def _operative_attribute_sections(analysis: AgreementAnalysis, attribute: str) -> set[str]:
+    return {
+        fact.section
+        for fact in analysis.facts
+        if fact.operative and fact.section and attribute in fact.attributes
+    }
+
+
+def _unapplied_targets_sections(warnings: list[str], sections: set[str]) -> bool:
+    if not sections:
+        return False
+    for warning in warnings:
+        if not _UNAPPLIED_AMENDMENT.search(warning):
+            continue
+        for match in _SECTION_NUMBER_IN_WARNING.finditer(warning):
+            if match.group(1) in sections:
+                return True
+    return False
+
+
+def _unapplied_section_reason(
+    warnings: list[str],
+    sections: set[str],
+    *,
+    label: str,
+    outcome: str,
+) -> str | None:
+    if _unapplied_targets_sections(warnings, sections):
+        return f"An amendment that changes {label} was not applied, so {outcome}."
+    return None
+
+
 def _unapplied_flexibility_reason(warnings: list[str]) -> str | None:
     for warning in warnings:
         if _UNAPPLIED_SCHEDULE.search(warning) and (
@@ -988,7 +1059,15 @@ def _unapplied_flexibility_reason(warnings: list[str]) -> str | None:
     return None
 
 
-def _unapplied_eo_reason(warnings: list[str]) -> str | None:
+def _unapplied_eo_reason(warnings: list[str], sections: set[str] | None = None) -> str | None:
+    section_reason = _unapplied_section_reason(
+        warnings,
+        sections or set(),
+        label="Section 4.1 or E&O liability",
+        outcome="E&O inventory value cannot be determined",
+    )
+    if section_reason is not None:
+        return section_reason
     for warning in warnings:
         if _UNAPPLIED_AMENDMENT.search(warning) and _EO_OR_LIABILITY_CHANGE.search(warning):
             return (
