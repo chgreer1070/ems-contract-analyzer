@@ -146,6 +146,10 @@ _NEGATED_EO_LIABILITY = re.compile(
 _SECTION_BOUNDARY = re.compile(
     r"^\s*(?:\d+(?:\.\d+)+\b|\d+\.\s+\S|[A-Z]\.\s)",
 )
+_SUBSTITUTION_INSTRUCTION = re.compile(
+    r"^\s*[A-Z]\.\s+Section\b[\s\S]*\bsubstitut(?:ing|e)\b",
+    re.IGNORECASE,
+)
 _NCNR_PURCHASE = re.compile(
     r"\bshall\s+purchase\s+all\s+ncnr\s+materials\b|"
     r"\bpurchase\s+all\s+ncnr\s+materials\b|"
@@ -454,19 +458,25 @@ def _eligible_flexibility(
                 "the forecast, so the reduction cannot be determined."
             )
             continue
-        if _CONDITIONAL_FLEX.search(quote):
-            return (
-                None,
-                "The stated forecast-reduction flexibility is conditional, so the reduction cannot be determined.",
-            )
+        # Product scope before conditional rejection so another product's
+        # conditional clause cannot block an independently supported grant.
         if sku is not None:
             named = {match.group(1) for match in _NAMED_PRODUCT.finditer(quote)}
             if named and sku not in named:
                 scoped_away = True
                 continue
+        if _CONDITIONAL_FLEX.search(quote):
+            rejected_reason = (
+                "The stated forecast-reduction flexibility is conditional, so the reduction cannot be determined."
+            )
+            continue
         eligible.append(fact)
 
     if not eligible:
+        # Prefer a product-matched rejection (e.g. conditional) over "does not apply"
+        # when another product's clause only set scoped_away.
+        if rejected_reason is not None:
+            return None, rejected_reason
         if scoped_away and sku is not None:
             return (
                 None,
@@ -475,11 +485,8 @@ def _eligible_flexibility(
             )
         return (
             None,
-            rejected_reason
-            or (
-                "No operative downside forecast-reduction flexibility outside the Firm Period was found, "
-                "so the reduction cannot be determined."
-            ),
+            "No operative downside forecast-reduction flexibility outside the Firm Period was found, "
+            "so the reduction cannot be determined.",
         )
     if len(eligible) != 1:
         if sku is None:
@@ -540,11 +547,11 @@ def _eligible_eo_clause(
     for section in analysis.operative_sections:
         if not section.operative:
             continue
-        text = _wrapped_section_text(
-            section.title or "",
+        text = _conformed_section_evaluation_text(
+            section,
+            analysis,
             document_texts,
-            document_id=section.document_id,
-            texts_by_id=texts_by_id,
+            texts_by_id,
         )
         if not (
             _FORECAST_REDUCTION.search(text)
@@ -706,6 +713,107 @@ def _full_clause_text(
     return quote
 
 
+def _is_substitution_instruction(quote: str) -> bool:
+    return bool(_SUBSTITUTION_INSTRUCTION.search(quote.strip()))
+
+
+def _apply_substitutions_from_document(
+    body: str,
+    section_number: str,
+    document_id: str,
+    analysis: AgreementAnalysis,
+) -> str:
+    """Apply word substitutions recorded from one amendment onto a section body."""
+
+    text = body
+    for fact in analysis.facts:
+        if fact.attributes.get("substitution_section") != section_number:
+            continue
+        if not fact.citations or fact.citations[0].document_id != document_id:
+            continue
+        old = fact.attributes.get("substituted_from")
+        new = fact.attributes.get("substituted_to")
+        if isinstance(old, str) and isinstance(new, str) and old in text:
+            text = text.replace(old, new)
+    return text
+
+
+def _verbatim_section_body_before(
+    section_number: str,
+    document_id: str,
+    analysis: AgreementAnalysis,
+    texts_by_id: dict[str, str],
+) -> str:
+    """Full section body that ``document_id`` amended, including continuation lines."""
+
+    for clause in analysis.clause_register:
+        if clause.section != section_number:
+            continue
+        if clause.superseded_by_document_id != document_id:
+            continue
+        quote = clause.citation.quote or ""
+        src = texts_by_id.get(clause.document_id, "")
+        if quote and src and quote in src and not _is_substitution_instruction(quote):
+            return quote
+        # Prior version was itself word-substituted (citation is its instruction).
+        prior = _verbatim_section_body_before(
+            section_number,
+            clause.document_id,
+            analysis,
+            texts_by_id,
+        )
+        if prior:
+            return _apply_substitutions_from_document(
+                prior,
+                section_number,
+                clause.document_id,
+                analysis,
+            )
+    return ""
+
+
+def _conformed_section_evaluation_text(
+    section,
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+    texts_by_id: dict[str, str],
+) -> str:
+    """Section text used for eligibility, including unchanged continuation lines.
+
+    Word-substituted titles are synthesized and may be absent from the amendment
+    document. Rebuild from the underlying verbatim section body (with earlier
+    substitutions applied), then apply this document's substitutions, so a
+    next-line restriction on the base section is not dropped.
+    """
+
+    title = section.title or ""
+    if not title:
+        return ""
+    named = texts_by_id.get(section.document_id, "")
+    if title in named:
+        return _wrapped_section_text(
+            title,
+            document_texts,
+            document_id=section.document_id,
+            texts_by_id=texts_by_id,
+        )
+    prior = _verbatim_section_body_before(
+        section.section,
+        section.document_id,
+        analysis,
+        texts_by_id,
+    )
+    if not prior:
+        return title
+    conformed = _apply_substitutions_from_document(
+        prior,
+        section.section,
+        section.document_id,
+        analysis,
+    )
+    return " ".join(part for part in (line.strip() for line in conformed.splitlines()) if part)
+
+
 def _flexibility_evaluation_text(
     fact: Fact,
     analysis: AgreementAnalysis,
@@ -723,11 +831,11 @@ def _flexibility_evaluation_text(
         for section in analysis.operative_sections:
             if not section.operative or section.section != fact.section:
                 continue
-            wrapped = _wrapped_section_text(
-                section.title or "",
+            wrapped = _conformed_section_evaluation_text(
+                section,
+                analysis,
                 document_texts,
-                document_id=section.document_id,
-                texts_by_id=texts_by_id,
+                texts_by_id,
             )
             if wrapped:
                 return wrapped

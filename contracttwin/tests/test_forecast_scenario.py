@@ -883,3 +883,77 @@ def test_ct05_word_amended_eo_citation_is_verbatim_in_named_source() -> None:
     else:
         assert result.eo_citation.document_name == "Harborline MSA"
         assert quote in HARBORLINE_BASE
+
+
+def test_ct05_word_sub_preserves_next_line_approval_restriction() -> None:
+    """Word-sub on §3.3 must still see the base section's next-line approval condition."""
+
+    restricted_base = HARBORLINE_BASE.replace(
+        "without creating NCNR liability.\n",
+        "without creating NCNR liability.\nThis right is subject to prior written approval.\n",
+    )
+    amendment = (
+        'This Amendment No. 11 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        'A. Section 3.3 is amended by substituting "ten percent (10%)" for "twenty percent (20%)".\n\n'
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    request = AnalysisRequest(
+        base_name="Harborline MSA",
+        base_text=restricted_base,
+        base_filename="harborline_msa.txt",
+        amendments=[("Amendment No. 11", amendment, None)],
+        amendment_filenames=["synthetic_amendment.txt"],
+    )
+    result = run_forecast_scenario(
+        request,
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.forecast_revenue_removed is None
+    assert result.combined_eo_value is None
+    assert result.eo_trigger_met is None
+    assert "conditional" in (result.reason or "").lower()
+
+
+def test_ct05_other_product_conditional_flex_does_not_block_selected_sku() -> None:
+    dual = HARBORLINE_BASE.replace(
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.",
+        "3.3 Flexibility. Customer may reduce the forecast for product NW-100 outside the Firm Period by up to "
+        "twenty percent (20%) without creating NCNR liability.\n\n"
+        "3.4 Alternate Flexibility. Customer may reduce the forecast for product NW-200 outside the Firm Period "
+        "by up to ten percent (10%) without creating NCNR liability, subject to prior written approval.",
+    )
+    supported = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert supported.determination == "supported"
+    assert supported.status == "Within stated flexibility"
+    assert supported.flexibility_percent == "20"
+    assert supported.allowed_reduction_units == "2000"
+    assert supported.flexibility_citation is not None
+    assert supported.flexibility_citation.section == "3.3"
+
+    withheld = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-200",
+        forecast_units=10_000,
+        proposed_reduction_units=500,
+        timing="outside_firm_period",
+    )
+    assert withheld.determination == "cannot_be_determined"
+    assert withheld.status is None
+    assert withheld.allowed_reduction_units is None
+    assert "conditional" in (withheld.reason or "").lower()
