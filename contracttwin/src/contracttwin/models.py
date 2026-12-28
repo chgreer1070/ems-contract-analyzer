@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ENGINE_VERSION = "contracttwin-core-0.2.3"
+ENGINE_VERSION = "contracttwin-core-0.2.6"
 
 DISCLAIMER = (
     "This is a source-grounded reading aid, not a legal conclusion, not a financial "
@@ -164,6 +164,7 @@ class CrossReference(BaseModel):
 
 
 class CalendarEntry(BaseModel):
+    typed_quarter_end_eligible: bool | None = None
     id: str
     kind: StatementKind
     domain: DomainName

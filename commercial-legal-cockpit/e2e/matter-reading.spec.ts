@@ -152,7 +152,7 @@ test("a matter reads its own text and keeps Word comments off the agreement path
   await expect(page.getByTestId("reading-snapshot-saved")).toContainText("not an approval");
   await expect(page.getByTestId("reading-snapshot-item")).toContainText("not an approval");
   await expect(page.getByTestId("reading-snapshot-list")).toContainText("NOT AN APPROVAL");
-  await page.screenshot({ path: "/opt/cursor/artifacts/matter-reading-non-reliance-snapshot.png", fullPage: true });
+  await page.screenshot({ path: test.info().outputPath("matter-reading-non-reliance-snapshot.png"), fullPage: true });
 });
 
 test("a matter can read an accepted Word agreement", async ({ page }) => {
@@ -720,4 +720,23 @@ test("CT-03 typed quarter-end counts Harborline base and refuses bad input", asy
   await page.getByTestId("read-deadlines").click();
   await expect(page.getByTestId("matter-reading-deadline").filter({ hasText: "2025-07-14" })).toContainText("Calculated inference");
   await expect(page.getByTestId("matter-reading-typed-quarter-end")).toHaveCount(0);
+
+  await test.step("Overlapping substitution keeps one cited hold beside mixed E&O triggers", async () => {
+    texts[amendDocId] = [
+      'This Amendment is entered into as of December 1, 2025 (the "Amendment Effective Date").',
+      'Section 2.4 is amended by substituting "thirty (30)" for "sixty (60)".',
+    ].join("\n\n");
+    texts[msaDocId] += "\n\n9. Notices\n\n9.1 Supplier shall give E&O notice two (2) business days before the calendar quarter ending June 30, 2026.\n";
+    await page.getByTestId("read-deadlines").click();
+    const rows = page.getByTestId("matter-reading-deadline");
+    const hold = rows.filter({ hasText: "price-notice date for the 2026-01-15 anniversary" });
+    await expect(hold).toHaveCount(1);
+    await expect(hold.getByTestId("matter-reading-deadline-date")).toHaveText("Date cannot be determined");
+    await expect(hold.getByTestId("matter-reading-deadline-basis")).toContainText("More than one deadline");
+    await expect(hold).toContainText("harborline_msa.txt");
+    await expect(hold).toContainText("harborline_amendment_1.txt");
+    await expect(rows.filter({ hasText: /2025-11-16|2025-12-16/ })).toHaveCount(0);
+    await expect(page.getByTestId("typed-quarter-end-input")).toBeVisible();
+    await expect(rows.filter({ hasText: "2026-06-26" })).toContainText("Calculated inference");
+  });
 });

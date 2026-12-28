@@ -7,6 +7,7 @@ from pathlib import Path
 
 from contracttwin.pipeline import AnalysisRequest, analyze
 from proof_log import row
+from window_checks import SINGLE, DOUBLE, SECOND
 
 LEAP = """This Agreement is entered into as of February 29, 2024 (the "Effective Date").
 
@@ -62,6 +63,7 @@ def run():
             (LEAP, []),
             (QUARTER, []),
             (base, [("source-revised", AMENDMENT, "2025-03-01")]),
+            (SINGLE, [("source-revised", DOUBLE, None)]),
         ]
     ]
     path = Path(os.environ["CT_ROOT"]) / "commercial-legal-cockpit/lib/matterDocumentReading.mjs"
@@ -73,7 +75,7 @@ def run():
         check=True,
         timeout=30,
     )
-    leap, before, revised = json.loads(result.stdout)
+    leap, before, revised, history = json.loads(result.stdout)
     deadlines = leap["deadlines"]
     assumptions = [d for d in deadlines if d["kind"] == "assumption"]
     notices = [d for d in deadlines if d["date"] == "2024-12-30"]
@@ -123,7 +125,7 @@ def run():
                 [d for d in src["calendar"] if d["operative"]]
                 + [f for f in src["facts"] if f["kind"] == "assumption" and f["operative"]],
             )
-            for src, dst in zip(cases, (leap, before, revised), strict=True)
+            for src, dst in zip(cases, (leap, before, revised, history), strict=True)
         )
         and any(
             c["section"] == "Footnote 1" and c["quote"] in LEAP for n in notices for c in n["citations"]
@@ -153,5 +155,25 @@ def run():
         [["2026-03-27"]] * 3,
         [source_dates, *projected],
         "Two weekdays before March 31 must be March 27 in the reader and both projections.",
+    )
+    dated = [e for e in history["calendar"] if e["description"].startswith("Price-adjustment notice")]
+    active = [e for e in history["deadlines"] if e["description"].startswith("Price-adjustment notice")]
+    check(
+        "history",
+        [[["2025-01-05", False], ["2026-02-04", True], ["2027-02-04", True]], ["2026-02-04", "2027-02-04"]],
+        [[[e["date"], e["operative"]] for e in dated], [e["date"] for e in active]],
+        "Superseded deadlines remain only in the historical calendar.",
+    )
+    fact_ids = {fact["id"] for fact in history["facts"]}
+    check(
+        "amended_sources",
+        True,
+        len(dated) == 3 and len(active) == 2
+        and all(e["depends_on"] and set(e["depends_on"]) <= fact_ids for e in dated + active)
+        and dated[0]["citations"][0]["sourceDocumentId"] == "base"
+        and all([c["quote"] for c in e["citations"][:3]]
+                == [SECOND, DOUBLE.splitlines()[2], SINGLE.splitlines()[-1]] for e in active)
+        and any("survival or renewal requires review" in w for w in history["warnings"]),
+        "Both instructions, original source, fact links and post-term warning survive projection.",
     )
     return rows
