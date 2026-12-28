@@ -766,6 +766,91 @@ def test_ct05_swapped_eo_valuation_bases_withhold_inventory_value() -> None:
     assert "bind unique materials to actual cost" in result.eo_withheld_reason
 
 
+def test_ct05_replacement_eo_heading_reads_amendment_body_not_base() -> None:
+    amendment = (
+        'This Amendment No. 8 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. Section 4.1 of the Agreement is deleted and replaced in its entirety with the following:\n\n"
+        "4.1 E&O Liability.\n"
+        "Customer shall not be liable for Excess and Obsolete unique materials at Manufacturer's actual cost "
+        "and for finished goods at the contract price when the Excess and Obsolete inventory results from a "
+        "forecast reduction outside the flexibility in Section 3.3.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    result = run_forecast_scenario(
+        _with_amendment(amendment, "Amendment No. 8"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.eo_trigger_met is False
+    assert result.combined_eo_value is None
+    assert result.unique_materials_value is None
+    assert result.finished_goods_value is None
+    assert result.eo_withheld_reason is not None
+    assert "affirmatively assign liability" in result.eo_withheld_reason
+
+
+def test_ct05_replacement_flexibility_next_line_restriction_cannot_be_determined() -> None:
+    amendment = (
+        'This Amendment No. 9 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. Section 3.3 of the Agreement is deleted and replaced in its entirety with the following:\n\n"
+        "3.3 Flexibility. Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.\n"
+        "This right is subject to prior written approval.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    result = run_forecast_scenario(
+        _with_amendment(amendment, "Amendment No. 9"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.forecast_revenue_removed is None
+    assert result.combined_eo_value is None
+    assert "conditional" in (result.reason or "").lower()
+
+
+def test_ct05_word_substituted_flexibility_uses_conformed_percent() -> None:
+    amendment = (
+        'This Amendment No. 10 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        'A. Section 3.3 is amended by substituting "ten percent (10%)" for "twenty percent (20%)".\n\n'
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    result = run_forecast_scenario(
+        _with_amendment(amendment, "Amendment No. 10"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=800,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "supported"
+    assert result.status == "Within stated flexibility"
+    assert result.flexibility_percent == "10"
+    assert result.allowed_reduction_units == "1000"
+    assert result.reduction_within_flexibility == "800"
+    assert result.reduction_beyond_flexibility == "0"
+    assert result.flexibility_citation is not None
+    # Keep verbatim amendment instruction as the primary citation.
+    assert result.flexibility_citation.document_name == "Amendment No. 10"
+    assert "substituting" in result.flexibility_citation.quote
+    assert result.flexibility_citation.quote in amendment
+
+
 def test_ct05_word_amended_eo_citation_is_verbatim_in_named_source() -> None:
     amendment = (
         'This Amendment No. 7 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '

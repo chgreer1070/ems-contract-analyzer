@@ -433,11 +433,12 @@ def _eligible_flexibility(
             "so the reduction cannot be determined.",
         )
 
+    texts_by_id = _document_texts_by_id(analysis, document_texts)
     eligible: list[Fact] = []
     scoped_away = False
     rejected_reason: str | None = None
     for fact in candidates:
-        quote = _full_clause_text(fact, document_texts) or _primary_quote(fact)
+        quote = _flexibility_evaluation_text(fact, analysis, document_texts, texts_by_id)
         if not quote:
             return (
                 None,
@@ -532,13 +533,19 @@ def _eligible_eo_clause(
     stale_eo = _unapplied_eo_reason(analysis.warnings)
     if stale_eo is not None:
         return None, stale_eo
+    texts_by_id = _document_texts_by_id(analysis, document_texts)
     matches = []
     rejected_reason: str | None = None
     scoped_away = False
     for section in analysis.operative_sections:
         if not section.operative:
             continue
-        text = _wrapped_section_text(section.title or "", document_texts)
+        text = _wrapped_section_text(
+            section.title or "",
+            document_texts,
+            document_id=section.document_id,
+            texts_by_id=texts_by_id,
+        )
         if not (
             _FORECAST_REDUCTION.search(text)
             and _FLEXIBILITY_REF.search(text)
@@ -619,16 +626,37 @@ def _section_continuation_lines(remainder: str) -> list[str]:
     return extra
 
 
-def _wrapped_section_text(title: str, document_texts: list[str]) -> str:
+def _wrapped_section_text(
+    title: str,
+    document_texts: list[str],
+    *,
+    document_id: str | None = None,
+    texts_by_id: dict[str, str] | None = None,
+) -> str:
     """Return the section title plus the rest of that section's body.
 
     Ordinary capitalized clause bodies under a standalone numbered heading are
     included. Reading stops at the next numbered section, lettered instruction,
     or a blank line after body text has started.
+
+    When ``document_id`` is set, only that document is searched so a reused
+    heading in a replacement amendment is not confused with the base text.
+    A conformed/synthesized title that is absent from the named document is
+    returned as-is (no cross-document fallback).
     """
 
     if not title:
         return ""
+    if document_id is not None and texts_by_id is not None:
+        text = texts_by_id.get(document_id, "")
+        if text:
+            start = text.find(title)
+            if start >= 0:
+                extra = _section_continuation_lines(text[start + len(title) :])
+                if extra:
+                    return f"{title} {' '.join(extra)}"
+                return title
+        return title
     for text in document_texts:
         start = text.find(title)
         if start < 0:
@@ -640,16 +668,33 @@ def _wrapped_section_text(title: str, document_texts: list[str]) -> str:
     return title
 
 
-def _full_clause_text(fact: Fact, document_texts: list[str]) -> str:
+def _full_clause_text(
+    fact: Fact,
+    document_texts: list[str],
+    *,
+    texts_by_id: dict[str, str] | None = None,
+) -> str:
     """Return the cited sentence plus the rest of that section's body.
 
     Unlike price-scenario clause wrapping, a capitalized restriction on the next
     line of the same section is included so flexibility conditions are visible.
+    Continuations are read from the citation's source document when known.
     """
 
     quote = _primary_quote(fact)
     if not quote:
         return ""
+    if fact.citations and texts_by_id is not None:
+        citation = fact.citations[0]
+        text = texts_by_id.get(citation.document_id, "")
+        if text:
+            start = text.find(quote)
+            if start >= 0:
+                extra = _section_continuation_lines(text[start + len(quote) :])
+                if extra:
+                    return f"{quote} {' '.join(extra)}"
+                return quote
+        return quote
     for text in document_texts:
         start = text.find(quote)
         if start < 0:
@@ -659,6 +704,34 @@ def _full_clause_text(fact: Fact, document_texts: list[str]) -> str:
             return f"{quote} {' '.join(extra)}"
         return quote
     return quote
+
+
+def _flexibility_evaluation_text(
+    fact: Fact,
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+    texts_by_id: dict[str, str],
+) -> str:
+    """Text used to decide whether a flexibility fact is eligible.
+
+    Prefer the operative section body so a word-substituted percentage is
+    evaluated against the conformed clause, not the amendment instruction.
+    Citations on the fact remain unchanged for response provenance.
+    """
+
+    if fact.section:
+        for section in analysis.operative_sections:
+            if not section.operative or section.section != fact.section:
+                continue
+            wrapped = _wrapped_section_text(
+                section.title or "",
+                document_texts,
+                document_id=section.document_id,
+                texts_by_id=texts_by_id,
+            )
+            if wrapped:
+                return wrapped
+    return _full_clause_text(fact, document_texts, texts_by_id=texts_by_id) or _primary_quote(fact)
 
 
 def _document_texts_by_id(
