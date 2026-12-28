@@ -37,6 +37,7 @@ assert.match(panel, /Cannot be determined/);
 assert.match(panel, /\/api\/matters\/\$\{matterId\}\/reading\/price-scenario/);
 assert.match(panel, /data-testid="matter-reading-price-scenario"/);
 assert.match(panel, /priceScenarioGenerationRef/);
+assert.match(panel, /current === "price-scenario" \? null : current/);
 assert.doesNotMatch(panel, /Math\.(?:round|floor|ceil)|toFixed\(/);
 assert.doesNotMatch(panel, /contractUnitPrice\s*[\+\-\*]/);
 assert.doesNotMatch(panel, /proposedUnitPrice\s*[\+\-\*]/);

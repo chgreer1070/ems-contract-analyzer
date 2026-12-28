@@ -123,5 +123,8 @@ try {
  await page.waitForResponse(response => response.url().endsWith('/reading/price-scenario'));
  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
  assert.equal(await page.getByTestId('price-scenario-result').count(), 0, 'Changing an input must clear a pending price scenario result');
+ assert.equal(await page.getByTestId('price-scenario-submit').isDisabled(), false, 'Invalidating a pending price scenario must release the Checking state');
+ assert.match(await page.getByTestId('price-scenario-submit').innerText(), /Check this increase/);
+ assert.equal(await page.getByTestId('reading-base').isDisabled(), false, 'Document selectors must not stay locked after an invalidated price scenario');
  console.log('PASS price scenario clears on input change and ignores late responses');
 } finally { await browser.close(); }

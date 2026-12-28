@@ -205,6 +205,48 @@ def test_ct04_ac4_unsupported_variants_cannot_be_determined() -> None:
     assert "not an unconditional USD per-unit price" in (f_thou.reason or "")
 
 
+def test_ct04_review_guards_wrapped_cap_product_scope_unapplied_price_and_rounding() -> None:
+    wrapped = HARBORLINE_BASE.replace(
+        "2.3 Adjustment Cap. Any annual price adjustment shall not exceed three percent (3%) of the prior unit price.",
+        "2.3 Adjustment Cap. Any annual price adjustment shall not exceed three percent (3%) of the prior unit price\n"
+        "unless Customer agrees otherwise.",
+    )
+    wrapped_result = run_price_scenario(_base_only(wrapped), product="NW-100", proposed_increase_percent="2")
+    assert wrapped_result.determination == "cannot_be_determined"
+    assert "conditional" in (wrapped_result.reason or "").lower()
+    assert wrapped_result.proposed_unit_price is None
+
+    other_product_cap = HARBORLINE_BASE.replace(
+        "Any annual price adjustment shall not exceed three percent (3%) of the prior unit price.",
+        "Any annual price adjustment for product NW-200 shall not exceed three percent (3%) of the prior unit price.",
+    )
+    scoped = run_price_scenario(_base_only(other_product_cap), product="NW-100", proposed_increase_percent="2")
+    assert scoped.determination == "cannot_be_determined"
+    assert "does not apply to product NW-100" in (scoped.reason or "")
+    assert scoped.proposed_unit_price is None
+
+    unapplied_price = (
+        'This Amendment No. 5 is entered into as of June 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. Section 2.1 of the Agreement is amended by increasing the unit price for product NW-100 to USD 20.00 per unit.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    stale = run_price_scenario(
+        _with_amendment(unapplied_price, "Amendment No. 5"),
+        product="NW-100",
+        proposed_increase_percent="2",
+    )
+    assert stale.determination == "cannot_be_determined"
+    assert "was not applied" in (stale.reason or "")
+    assert stale.contract_unit_price is None
+    assert stale.proposed_unit_price is None
+
+    just_over = run_price_scenario(_base_only(), product="NW-100", proposed_increase_percent="3.0001")
+    assert just_over.determination == "supported"
+    assert just_over.status == "Exceeds stated cap"
+    assert just_over.maximum_unit_price == "USD 12.7720"
+
+
 def test_ct04_ac6_price_scenario_endpoint_does_not_persist_or_audit() -> None:
     before_versions = get_repository().versions("ct04-no-store")
     before_audit = get_repository().list_audit()

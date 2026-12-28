@@ -474,6 +474,8 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     priceScenarioGenerationRef.current += 1;
     setPriceScenario(null);
     setPriceScenarioError(null);
+    // An input change invalidates the in-flight request, so it must not leave the page stuck on Checking….
+    setBusyTarget((current) => (current === "price-scenario" ? null : current));
   }
 
   function resetPriceScenarioInputs() {

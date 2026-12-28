@@ -47,8 +47,19 @@ _UNAPPLIED_SCHEDULE = re.compile(
     r"changes a schedule, exhibit, or annex",
     re.IGNORECASE,
 )
+_UNAPPLIED_AMENDMENT = re.compile(r"\bwas not applied(?: in full)?\b", re.IGNORECASE)
+_PRICE_OR_CAP_CHANGE = re.compile(
+    r"\b(?:unit\s+price|price\s+adjustment|adjustment\s+cap|pricing|section\s+2\.1|section\s+2\.3)\b",
+    re.IGNORECASE,
+)
 _PRICING_SCHEDULE_LINE = re.compile(
     r"\b(?:pricing|price)\s+schedule\b|\bschedule\b[^\n]{0,40}\b(?:pric|unit\s+price|USD|US\$|\$)",
+    re.IGNORECASE,
+)
+_NAMED_PRODUCT = re.compile(r"\bproduct\s+([A-Za-z][A-Za-z0-9-]*)", re.IGNORECASE)
+_NEXT_SECTION = re.compile(r"^\s*(?:\d+(?:\.\d+)+\b|[A-Z]\.\s)")
+_WRAP_CONTINUATION = re.compile(
+    r"^(?:unless|provided|except|subject|if|with|and|or|but|for)\b",
     re.IGNORECASE,
 )
 
@@ -133,24 +144,24 @@ def evaluate_price_scenario(
     if schedule_reason is not None:
         return base.model_copy(update={"reason": schedule_reason})
 
-    price_fact, price_reason = _eligible_unit_price(analysis, sku, document_texts or [])
+    texts = document_texts or []
+    price_fact, price_reason = _eligible_unit_price(analysis, sku, texts)
     if price_fact is None:
         return base.model_copy(update={"reason": price_reason})
 
-    cap_fact, cap_reason = _eligible_annual_cap(analysis.facts)
+    cap_fact, cap_reason = _eligible_annual_cap(analysis.facts, sku, texts)
     if cap_fact is None:
         return base.model_copy(update={"reason": cap_reason})
 
     contract = Decimal(str(price_fact.attributes["unit_price"]))
     cap_percent = Decimal(str(cap_fact.attributes["adjustment_cap_percent"]))
-    proposed = (contract * (Decimal("1") + increase / Decimal("100"))).quantize(
-        _UNIT_PRICE_SCALE, rounding=ROUND_HALF_UP
-    )
-    maximum = (contract * (Decimal("1") + cap_percent / Decimal("100"))).quantize(
-        _UNIT_PRICE_SCALE, rounding=ROUND_HALF_UP
-    )
-    difference = (proposed - maximum).quantize(_UNIT_PRICE_SCALE, rounding=ROUND_HALF_UP)
-    status: CapStatus = "Within stated cap" if proposed <= maximum else "Exceeds stated cap"
+    proposed_exact = contract * (Decimal("1") + increase / Decimal("100"))
+    maximum_exact = contract * (Decimal("1") + cap_percent / Decimal("100"))
+    proposed = proposed_exact.quantize(_UNIT_PRICE_SCALE, rounding=ROUND_HALF_UP)
+    maximum = maximum_exact.quantize(_UNIT_PRICE_SCALE, rounding=ROUND_HALF_UP)
+    difference = (proposed_exact - maximum_exact).quantize(_UNIT_PRICE_SCALE, rounding=ROUND_HALF_UP)
+    # Compare the stated percents, not the rounded display prices, so 3.0001% still exceeds a 3% cap.
+    status: CapStatus = "Within stated cap" if increase <= cap_percent else "Exceeds stated cap"
 
     update: dict[str, object] = {
         "determination": "supported",
@@ -221,7 +232,7 @@ def _eligible_unit_price(
     for fact in named:
         currency = fact.attributes.get("currency")
         per_unit = fact.attributes.get("per_unit")
-        quote = _primary_quote(fact)
+        quote = _clause_text(fact, document_texts)
         if currency != "USD":
             return (
                 None,
@@ -236,6 +247,11 @@ def _eligible_unit_price(
             return (
                 None,
                 "The stated price is not an unconditional USD per-unit price, so the increase cannot be determined.",
+            )
+        if quote and _CONDITIONAL_CAP.search(quote):
+            return (
+                None,
+                "The stated price is conditional or tiered, so the increase cannot be determined.",
             )
         eligible.append(fact)
 
@@ -257,7 +273,7 @@ def _sku_appears_in_texts(sku: str, document_texts: list[str], facts: list[Fact]
     )
 
 
-def _eligible_annual_cap(facts: list[Fact]) -> tuple[Fact | None, str]:
+def _eligible_annual_cap(facts: list[Fact], sku: str, document_texts: list[str]) -> tuple[Fact | None, str]:
     caps = [
         fact
         for fact in facts
@@ -268,7 +284,7 @@ def _eligible_annual_cap(facts: list[Fact]) -> tuple[Fact | None, str]:
 
     eligible: list[Fact] = []
     for fact in caps:
-        quote = _primary_quote(fact)
+        quote = _clause_text(fact, document_texts)
         if not quote:
             return None, "The annual price adjustment cap citation is missing, so the increase cannot be determined."
         if not _ANNUAL.search(quote) or not _PRIOR_UNIT.search(quote) or not _CAP_WORDS.search(quote):
@@ -286,6 +302,12 @@ def _eligible_annual_cap(facts: list[Fact]) -> tuple[Fact | None, str]:
                 None,
                 "The stated annual price adjustment cap is conditional, so the increase cannot be determined.",
             )
+        named = {match.group(1) for match in _NAMED_PRODUCT.finditer(quote)}
+        if named and sku not in named:
+            return (
+                None,
+                f"The annual price adjustment cap does not apply to product {sku}, so the increase cannot be determined.",
+            )
         eligible.append(fact)
 
     if len(eligible) != 1:
@@ -298,11 +320,15 @@ def _eligible_annual_cap(facts: list[Fact]) -> tuple[Fact | None, str]:
 
 def _unapplied_pricing_schedule_reason(warnings: list[str]) -> str | None:
     for warning in warnings:
-        if not _UNAPPLIED_SCHEDULE.search(warning):
-            continue
-        if _PRICING_SCHEDULE_LINE.search(warning) or re.search(r"\bpric", warning, re.IGNORECASE):
+        if _UNAPPLIED_SCHEDULE.search(warning) and (
+            _PRICING_SCHEDULE_LINE.search(warning) or re.search(r"\bpric", warning, re.IGNORECASE)
+        ):
             return (
                 "A pricing-schedule amendment was not applied, so the increase cannot be determined."
+            )
+        if _UNAPPLIED_AMENDMENT.search(warning) and _PRICE_OR_CAP_CHANGE.search(warning):
+            return (
+                "An amendment that changes price or the annual cap was not applied, so the increase cannot be determined."
             )
     return None
 
@@ -313,6 +339,34 @@ def _looks_per_thousand(quote: str) -> bool:
 
 def _primary_quote(fact: Fact) -> str:
     return fact.citations[0].quote if fact.citations else ""
+
+
+def _clause_text(fact: Fact, document_texts: list[str]) -> str:
+    """Return the cited sentence plus wrapped continuation lines from the same clause."""
+
+    quote = _primary_quote(fact)
+    if not quote:
+        return ""
+    for text in document_texts:
+        start = text.find(quote)
+        if start < 0:
+            continue
+        extra: list[str] = []
+        for line in text[start + len(quote) :].splitlines():
+            stripped = line.strip()
+            if not stripped:
+                if extra:
+                    break
+                continue
+            if _NEXT_SECTION.match(stripped):
+                break
+            if not extra and not stripped[:1].islower() and not _WRAP_CONTINUATION.match(stripped):
+                break
+            extra.append(stripped)
+        if extra:
+            return f"{quote} {' '.join(extra)}"
+        return quote
+    return quote
 
 
 def _citation(fact: Fact) -> PriceScenarioCitation:
