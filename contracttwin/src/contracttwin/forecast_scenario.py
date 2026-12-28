@@ -18,7 +18,6 @@ from contracttwin.pipeline import AnalysisRequest, analyze
 from contracttwin.price_scenario import (
     _NAMED_PRODUCT,
     _NEXT_SECTION,
-    _WRAP_CONTINUATION,
     _citation as _price_citation,
     _clause_text,
     _eligible_unit_price,
@@ -66,6 +65,9 @@ _NEGATED_REDUCE = re.compile(
 _CONDITIONAL_FLEX = re.compile(
     r"\bunless\b|\bprovided\s+that\b|\bexcept\s+(?:when|if|that|as)\b|"
     r"\bsubject\s+to\s+(?:the\s+)?(?:manufacturer|customer|buyer|purchaser)\b|"
+    r"\bsubject\s+to\s+(?:prior\s+)?(?:written\s+)?(?:approval|consent|mutual\s+agreement)\b|"
+    r"\bupon\s+(?:prior\s+)?written\s+approval\b|"
+    r"\bonly\s+with\s+(?:prior\s+)?written\s+consent\b|"
     r"\bif\s+(?:the\s+)?(?:manufacturer|customer)\s+agrees\b|"
     r"\bwith\s+(?:the\s+)?(?:manufacturer|customer|buyer)\s+consent\b|"
     r"\bmanufacturer\s+agrees\s+otherwise\b|\bcustomer\s+agrees\s+otherwise\b",
@@ -111,6 +113,25 @@ _CONDITIONAL_EO = re.compile(
     r"\bwith\s+(?:the\s+)?(?:manufacturer|customer|buyer)\s+consent\b|"
     r"\b(?:manufacturer|customer|buyer)\s+consent\b",
     re.IGNORECASE,
+)
+_AFFIRMATIVE_EO_LIABILITY = re.compile(
+    r"\b(?:shall\s+be\s+liable|is\s+liable|"
+    r"shall\s+be\s+responsible|is\s+responsible|"
+    r"shall\s+(?:pay|reimburse|purchase)|"
+    r"is\s+obligated\s+to\s+(?:pay|reimburse|purchase))\b",
+    re.IGNORECASE,
+)
+_NEGATED_EO_LIABILITY = re.compile(
+    r"\b(?:shall\s+not\s+be\s+liable|is\s+not\s+liable|"
+    r"shall\s+not\s+be\s+responsible|is\s+not\s+responsible|"
+    r"not\s+be\s+liable|not\s+be\s+responsible|"
+    r"no\s+liability|"
+    r"waives?\b[^\n.]{0,60}\bliability|"
+    r"not\s+obligated\s+to\s+(?:pay|reimburse|purchase))\b",
+    re.IGNORECASE,
+)
+_SECTION_BOUNDARY = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)+\b|\d+\.\s+\S|[A-Z]\.\s)",
 )
 _NCNR_PURCHASE = re.compile(
     r"\bshall\s+purchase\s+all\s+ncnr\s+materials\b|"
@@ -327,7 +348,7 @@ def evaluate_forecast_scenario(
         update["forecast_revenue_removed"] = _format_revenue(revenue_removed)
         update["revenue_beyond_flexibility"] = _format_revenue(beyond_revenue)
 
-    eo_section, eo_reason = _eligible_eo_clause(analysis, texts)
+    eo_section, eo_reason = _eligible_eo_clause(analysis, texts, sku=sku)
     standard_section = _standard_materials_section(analysis)
     if standard_section is not None:
         update["standard_materials_note"] = STANDARD_MATERIALS_LABEL
@@ -500,12 +521,17 @@ def _eligible_firm_period(facts: list[Fact]) -> tuple[Fact | None, int | None, s
     return preferred, days, ""
 
 
-def _eligible_eo_clause(analysis: AgreementAnalysis, document_texts: list[str]):
+def _eligible_eo_clause(
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+    sku: str | None = None,
+):
     stale_eo = _unapplied_eo_reason(analysis.warnings)
     if stale_eo is not None:
         return None, stale_eo
     matches = []
     rejected_reason: str | None = None
+    scoped_away = False
     for section in analysis.operative_sections:
         if not section.operative:
             continue
@@ -519,6 +545,12 @@ def _eligible_eo_clause(analysis: AgreementAnalysis, document_texts: list[str]):
             and _FLEXIBILITY_REF.search(text)
         ):
             continue
+        if _NEGATED_EO_LIABILITY.search(text) or not _AFFIRMATIVE_EO_LIABILITY.search(text):
+            rejected_reason = (
+                "The cited E&O clause does not affirmatively assign liability for unique materials "
+                "and finished goods, so E&O inventory value cannot be determined."
+            )
+            continue
         if _EO_WITHIN_FLEXIBILITY.search(text) or not _EO_OUTSIDE_FLEXIBILITY.search(text):
             rejected_reason = (
                 "The cited E&O clause does not trigger on a forecast reduction outside stated "
@@ -530,8 +562,19 @@ def _eligible_eo_clause(analysis: AgreementAnalysis, document_texts: list[str]):
                 "The cited E&O clause is conditional, so E&O inventory value cannot be determined."
             )
             continue
+        if sku is not None:
+            named = {match.group(1) for match in _NAMED_PRODUCT.finditer(text)}
+            if named and sku not in named:
+                scoped_away = True
+                continue
         matches.append(section)
     if not matches:
+        if scoped_away and sku is not None:
+            return (
+                None,
+                f"The cited E&O clause does not apply to product {sku}, "
+                "so E&O inventory value cannot be determined.",
+            )
         return (
             None,
             rejected_reason
@@ -551,7 +594,12 @@ def _eligible_eo_clause(analysis: AgreementAnalysis, document_texts: list[str]):
 
 
 def _wrapped_section_text(title: str, document_texts: list[str]) -> str:
-    """Return the section title plus wrapped continuation lines from the same clause."""
+    """Return the section title plus the rest of that section's body.
+
+    Ordinary capitalized clause bodies under a standalone numbered heading are
+    included. Reading stops at the next numbered section, lettered instruction,
+    or a blank line after body text has started.
+    """
 
     if not title:
         return ""
@@ -566,9 +614,7 @@ def _wrapped_section_text(title: str, document_texts: list[str]) -> str:
                 if extra:
                     break
                 continue
-            if _NEXT_SECTION.match(stripped):
-                break
-            if not extra and not stripped[:1].islower() and not _WRAP_CONTINUATION.match(stripped):
+            if _SECTION_BOUNDARY.match(stripped) or _NEXT_SECTION.match(stripped):
                 break
             extra.append(stripped)
         if extra:

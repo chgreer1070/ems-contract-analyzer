@@ -609,6 +609,100 @@ def test_ct05_per_product_flexibility_clauses_resolve_for_selected_sku() -> None
     assert result.flexibility_citation.section == "3.3"
 
 
+def test_ct05_negated_eo_liability_withholds_inventory_value() -> None:
+    negated = HARBORLINE_BASE.replace("Customer shall be liable", "Customer shall not be liable")
+    result = run_forecast_scenario(
+        _base_only(negated),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.eo_trigger_met is False
+    assert result.combined_eo_value is None
+    assert result.unique_materials_value is None
+    assert result.finished_goods_value is None
+    assert result.eo_withheld_reason is not None
+    assert "affirmatively assign liability" in result.eo_withheld_reason
+
+
+def test_ct05_product_scoped_eo_does_not_apply_to_other_sku() -> None:
+    scoped = HARBORLINE_BASE.replace(
+        "4.1 E&O Liability. Customer",
+        "4.1 E&O Liability. For product NW-200, Customer",
+    )
+    result = run_forecast_scenario(
+        _base_only(scoped),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.allowed_reduction_units == "2000"
+    assert result.forecast_revenue_removed == "USD 37,200.00"
+    assert result.eo_trigger_met is False
+    assert result.combined_eo_value is None
+    assert result.unique_materials_value is None
+    assert result.finished_goods_value is None
+    assert result.eo_withheld_reason is not None
+    assert "does not apply to product NW-100" in result.eo_withheld_reason
+
+
+def test_ct05_approval_dependent_flexibility_cannot_be_determined() -> None:
+    conditional = HARBORLINE_BASE.replace(
+        "without creating NCNR liability.",
+        "without creating NCNR liability, subject to prior written approval.",
+    )
+    result = run_forecast_scenario(
+        _base_only(conditional),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.forecast_revenue_removed is None
+    assert result.combined_eo_value is None
+    assert result.eo_trigger_met is None
+    assert "conditional" in (result.reason or "").lower()
+
+
+def test_ct05_eo_clause_body_under_standalone_heading_still_values() -> None:
+    multiline = HARBORLINE_BASE.replace(
+        "4.1 E&O Liability. Customer",
+        "4.1 E&O Liability.\nCustomer",
+    )
+    result = run_forecast_scenario(
+        _base_only(multiline),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "supported"
+    assert result.status == "Exceeds stated flexibility"
+    assert result.eo_trigger_met is True
+    assert result.unique_materials_value == "USD 4,500.00"
+    assert result.finished_goods_value == "USD 4,960.00"
+    assert result.combined_eo_value == "USD 9,460.00"
+    assert result.eo_withheld_reason is None
+
+
 def test_ct05_zero_inventory_counts_as_supplied_for_combined() -> None:
     result = run_forecast_scenario(
         _with_amendment(HARBORLINE_AMENDMENT),
