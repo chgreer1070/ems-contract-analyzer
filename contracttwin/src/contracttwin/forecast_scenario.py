@@ -71,8 +71,9 @@ _CONTRACT_PRICE = re.compile(r"\bcontract\s+price\b", re.IGNORECASE)
 _FORECAST_REDUCTION = re.compile(r"\bforecast\s+reduction\b", re.IGNORECASE)
 _FLEXIBILITY_REF = re.compile(r"\bflexibility\b", re.IGNORECASE)
 _NCNR_PURCHASE = re.compile(
-    r"\bpurchase\b.+\bncnr\b|\bncnr\b.+\bpurchase\b|"
-    r"\bpurchase\s+all\s+ncnr\s+materials\b",
+    r"\bshall\s+purchase\s+all\s+ncnr\s+materials\b|"
+    r"\bpurchase\s+all\s+ncnr\s+materials\b|"
+    r"\bncnr\s+purchase\b",
     re.IGNORECASE,
 )
 _STANDARD_MATERIALS = re.compile(r"\bstandard\s+materials?\b", re.IGNORECASE)
