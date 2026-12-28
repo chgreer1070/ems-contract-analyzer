@@ -18,8 +18,17 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from contracttwin.ingest import MAX_DOCUMENTS, MAX_UPLOAD_BYTES, Extraction, IngestError, extract_upload
 from contracttwin.llm import OptionalLlmExtractor
-from contracttwin.models import AgreementAnalysis, AgreementInput, Annotation, AuditEvent, ReadingVersion, Revision
+from contracttwin.models import (
+    AgreementAnalysis,
+    AgreementInput,
+    Annotation,
+    AuditEvent,
+    InputDocument,
+    ReadingVersion,
+    Revision,
+)
 from contracttwin.pipeline import AnalysisRequest, analyze
+from contracttwin.price_scenario import PriceScenarioResult, run_price_scenario
 from contracttwin.repository import ReadingRepository, SqliteReadingRepository
 from contracttwin.textutil import sha256_text
 
@@ -88,6 +97,43 @@ def create_app() -> FastAPI:
         base = Extraction(text=body.base.text)
         amendments = [Extraction(text=item.text or "") for item in body.amendments]
         return _read(body, base, amendments, actor)
+
+    @protected.post("/v1/price-scenarios", response_model=PriceScenarioResult)
+    def create_price_scenario(body: PriceScenarioRequest, actor: str = Depends(require_api_key)) -> PriceScenarioResult:
+        """Temporary annual price-increase check. Not stored and not written to the audit log."""
+
+        del actor  # Authenticated caller only; this path never records the request.
+        if body.base.role != "base":
+            raise HTTPException(status_code=400, detail="The first document must be the base agreement.")
+        if body.base.text is None:
+            raise HTTPException(status_code=400, detail="The base agreement needs text.")
+        if 1 + len(body.amendments) > MAX_DOCUMENTS:
+            raise HTTPException(status_code=400, detail=f"Send at most {MAX_DOCUMENTS} documents.")
+        for amendment in body.amendments:
+            if amendment.role != "amendment":
+                raise HTTPException(status_code=400, detail="Later documents must be amendments.")
+            if amendment.text is None:
+                raise HTTPException(status_code=400, detail=f"{amendment.name} needs text.")
+        try:
+            quantity = _optional_quantity(body.quantity)
+            return run_price_scenario(
+                AnalysisRequest(
+                    base_name=body.base.name,
+                    base_text=body.base.text,
+                    base_manifest_effective_date=body.base.effective_date,
+                    base_filename=body.base.filename,
+                    amendments=[
+                        (item.name, item.text or "", item.effective_date) for item in body.amendments
+                    ],
+                    amendment_filenames=[item.filename for item in body.amendments],
+                    extractor=_selected_extractor(),
+                ),
+                product=body.product,
+                proposed_increase_percent=body.proposed_increase_percent,
+                quantity=quantity,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @protected.post("/v1/agreements/files", response_model=AgreementAnalysis)
     async def create_agreement_from_files(
@@ -160,6 +206,19 @@ class DocumentExtraction(BaseModel):
     revisions: list[Revision] = Field(default_factory=list)
     annotations: list[Annotation] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+class PriceScenarioRequest(BaseModel):
+    """Non-persisting annual price-increase inputs. The scenario is never stored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    base: InputDocument
+    amendments: list[InputDocument] = Field(default_factory=list)
+    agreement_key: str | None = Field(default=None, max_length=200)
+    product: str = Field(min_length=1, max_length=80)
+    proposed_increase_percent: str | float | int
+    quantity: int | None = None
 
 
 def require_api_key(
@@ -280,6 +339,14 @@ def _keys_match(presented: str, expected: str) -> bool:
         hashlib.sha256(presented.encode("utf-8")).digest(),
         hashlib.sha256(expected.encode("utf-8")).digest(),
     )
+
+
+def _optional_quantity(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError("Quantity must be a positive whole number when provided.")
+    return value
 
 
 app = create_app()
