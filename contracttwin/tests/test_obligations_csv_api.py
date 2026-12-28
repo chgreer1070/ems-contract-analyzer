@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import csv
 import io
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from contracttwin.api import app, clear_store
+from contracttwin.api import _import_obligations_csv, app, clear_store, get_repository
 from contracttwin.models import ENGINE_VERSION
 from contracttwin.obligations_csv import CSV_COLUMNS, _add_business_days
 from contracttwin.repository import SqliteReadingRepository
@@ -248,6 +249,14 @@ def test_nonnumeric_deadline_value_is_422() -> None:
     rows[0]["deadline_value"] = "fourteen"
     response = _import(_csv_bytes(rows))
     assert response.status_code == 422
+    assert ("deadline_value", "invalid_number") in _error_codes(response)
+
+
+def test_unicode_digit_deadline_value_is_422() -> None:
+    rows = _rows_from_valid()
+    rows[0]["deadline_value"] = "²"
+    response = _import(_csv_bytes(rows))
+    assert response.status_code == 422, response.text
     assert ("deadline_value", "invalid_number") in _error_codes(response)
 
 
@@ -503,6 +512,61 @@ def test_large_business_day_duration_stays_consistent() -> None:
         for days in (0, 1, 2, 5, 9, 14, 40):
             assert _add_business_days(anchor, days) == linear(anchor, days)
     assert _add_business_days(date(2026, 3, 1), 999999).isoformat() == "5859-03-24"
+
+
+def test_duplicate_valid_rows_get_distinct_fact_ids() -> None:
+    rows = _rows_from_valid()[:1]
+    duplicate = dict(rows[0])
+    duplicate["id"] = "S-01b"
+    duplicate["owner"] = "Customer"
+    rows.append(duplicate)
+    response = _import(_csv_bytes(rows), agreement_key=AGREEMENT_KEY)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    fact_ids = [fact["id"] for fact in body["facts"]]
+    assert len(fact_ids) == 2
+    assert len(set(fact_ids)) == 2
+    assert fact_ids[1] == f"{fact_ids[0]}-2"
+    calendar_depends = [entry["depends_on"] for entry in body["calendar"] if entry["id"].startswith("cal-S-01")]
+    assert sorted(calendar_depends) == sorted([[fact_ids[0]], [fact_ids[1]]])
+
+
+def test_signed_date_none_unit_mismatched_fixed_date_is_422() -> None:
+    rows = _rows_from_valid()
+    rows[0]["deadline_value"] = ""
+    rows[0]["deadline_unit"] = "none"
+    rows[0]["fixed_iso_date"] = "2099-01-01"
+    response = _import(_csv_bytes(rows))
+    assert response.status_code == 422, response.text
+    assert ("fixed_iso_date", "inconsistent_deadline") in _error_codes(response)
+
+
+def test_concurrent_identical_imports_report_one_created() -> None:
+    csv_bytes = _csv()
+    source_text = _source().decode("utf-8")
+
+    def run() -> tuple[str, str]:
+        stored, import_result = _import_obligations_csv(
+            csv_bytes,
+            source_text,
+            "synthetic_msa_source.txt",
+            AGREEMENT_KEY,
+            "concurrent-test",
+        )
+        return stored.analysis_id, import_result
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: run(), range(2)))
+    analysis_ids = {item[0] for item in outcomes}
+    results = {item[1] for item in outcomes}
+    assert len(analysis_ids) == 1
+    assert results == {"created", "reused"}
+    repository = get_repository()
+    assert len(repository.versions(AGREEMENT_KEY)) == 1
+    created_events = [event for event in repository.list_audit() if event.action == "reading.created"]
+    reused_events = [event for event in repository.list_audit() if event.action == "reading.reused"]
+    assert len(created_events) == 1
+    assert len(reused_events) == 1
 
 
 def test_bearer_auth_works() -> None:

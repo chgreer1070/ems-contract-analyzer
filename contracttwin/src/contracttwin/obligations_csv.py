@@ -367,12 +367,15 @@ def build_analysis_from_obligations_csv(
 
     facts: list[Fact] = []
     errors: list[dict[str, Any]] = []
+    used_fact_ids: set[str] = set()
     for row_number, row, candidate in zip(
         range(2, 2 + len(parsed.rows)),
         parsed.rows,
         candidates,
         strict=True,
     ):
+        # Per-row review keeps quote failures tied to the CSV row id. A shared
+        # seen-set then restores fact-id uniqueness across the whole import.
         accepted, rejected = review_candidates([candidate], documents)
         if rejected:
             item = rejected[0]
@@ -393,7 +396,7 @@ def build_analysis_from_obligations_csv(
                 }
             )
             continue
-        facts.append(accepted[0])
+        facts.append(_unique_fact(accepted[0], used_fact_ids))
     if errors:
         raise ObligationsCsvError(422, errors=errors)
 
@@ -611,7 +614,7 @@ def _validate_row(row_number: int, cells: dict[str, str], signed_date: str | Non
                 "missing_required",
                 "deadline_value is required when deadline_unit is not none.",
             )
-        elif not value_raw.isdigit() or len(value_raw) > 6:
+        elif re.fullmatch(r"[0-9]+", value_raw) is None or len(value_raw) > 6:
             err(
                 "deadline_value",
                 "invalid_number",
@@ -689,6 +692,15 @@ def _validate_row(row_number: int, cells: dict[str, str], signed_date: str | Non
                 "missing_required",
                 "fixed_iso_date is required when deadline_anchor is signed_date.",
             )
+        elif unit == "none" and fixed is not None and fixed != signed_date:
+            err(
+                "fixed_iso_date",
+                "inconsistent_deadline",
+                (
+                    "When deadline_anchor is signed_date and deadline_unit is none, "
+                    "fixed_iso_date must be blank or equal signed_date."
+                ),
+            )
 
     quote = cells["verbatim_quote"]
     if quote.strip() and len(quote) < MIN_QUOTE_CHARS:
@@ -744,6 +756,21 @@ def _fact_attributes(row: ObligationsCsvRow) -> dict[str, str | int | float | bo
         "consequence": row.consequence,
         "quote_check_status": "verified_exact",
     }
+
+
+def _unique_fact(fact: Fact, seen: set[str]) -> Fact:
+    """Keep fact ids unique across one CSV import after per-row quote checks."""
+
+    base = fact.id
+    ident = base
+    counter = 2
+    while ident in seen:
+        ident = f"{base}-{counter}"
+        counter += 1
+    seen.add(ident)
+    if ident == fact.id:
+        return fact
+    return fact.model_copy(update={"id": ident})
 
 
 def _calendar_entry(row: ObligationsCsvRow, fact: Fact) -> CalendarEntry | None:

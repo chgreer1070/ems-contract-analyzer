@@ -19,6 +19,11 @@ class ReadingRepository(Protocol):
     def save(self, analysis: AgreementAnalysis, agreement_key: str) -> AgreementAnalysis:
         """Store a reading. The same agreement and the same text return the earlier version."""
 
+    def save_with_status(
+        self, analysis: AgreementAnalysis, agreement_key: str
+    ) -> tuple[AgreementAnalysis, bool]:
+        """Store a reading and report whether this call inserted it (`True`) or reused it."""
+
     def get(self, analysis_id: str) -> AgreementAnalysis | None:
         """Return one stored reading, or nothing if that id is unknown."""
 
@@ -94,45 +99,65 @@ class SqliteReadingRepository:
             )
 
     def save(self, analysis: AgreementAnalysis, agreement_key: str) -> AgreementAnalysis:
+        stored, _created = self.save_with_status(analysis, agreement_key)
+        return stored
+
+    def save_with_status(
+        self, analysis: AgreementAnalysis, agreement_key: str
+    ) -> tuple[AgreementAnalysis, bool]:
         content_id = analysis.analysis_id
         analysis_id = _stored_id(agreement_key, content_id)
-        with self._connect() as connection:
-            existing = connection.execute(
-                "SELECT payload_json FROM readings WHERE analysis_id = ?",
-                (analysis_id,),
-            ).fetchone()
-            if existing is not None:
-                return AgreementAnalysis.model_validate_json(existing["payload_json"])
-            row = connection.execute(
-                "SELECT COALESCE(MAX(version), 0) AS version FROM readings WHERE agreement_key = ?",
-                (agreement_key,),
-            ).fetchone()
-            version = int(row["version"]) + 1
-            created_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-            stored = analysis.model_copy(
-                update={
-                    "analysis_id": analysis_id,
-                    "agreement_key": agreement_key,
-                    "version": version,
-                }
-            )
-            connection.execute(
-                """
-                INSERT INTO readings (
-                    analysis_id, agreement_key, version, content_id, created_at, engine_version, payload_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    analysis_id,
-                    agreement_key,
-                    version,
-                    content_id,
-                    created_at,
-                    stored.engine_version,
-                    stored.model_dump_json(),
-                ),
-            )
-        return stored
+        last_error: sqlite3.IntegrityError | None = None
+        for _ in range(3):
+            with self._connect() as connection:
+                existing = connection.execute(
+                    "SELECT payload_json FROM readings WHERE analysis_id = ?",
+                    (analysis_id,),
+                ).fetchone()
+                if existing is not None:
+                    return AgreementAnalysis.model_validate_json(existing["payload_json"]), False
+                row = connection.execute(
+                    "SELECT COALESCE(MAX(version), 0) AS version FROM readings WHERE agreement_key = ?",
+                    (agreement_key,),
+                ).fetchone()
+                version = int(row["version"]) + 1
+                created_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+                stored = analysis.model_copy(
+                    update={
+                        "analysis_id": analysis_id,
+                        "agreement_key": agreement_key,
+                        "version": version,
+                    }
+                )
+                try:
+                    connection.execute(
+                        """
+                        INSERT INTO readings (
+                            analysis_id, agreement_key, version, content_id, created_at, engine_version, payload_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            analysis_id,
+                            agreement_key,
+                            version,
+                            content_id,
+                            created_at,
+                            stored.engine_version,
+                            stored.model_dump_json(),
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    last_error = exc
+                    raced = connection.execute(
+                        "SELECT payload_json FROM readings WHERE analysis_id = ?",
+                        (analysis_id,),
+                    ).fetchone()
+                    if raced is not None:
+                        return AgreementAnalysis.model_validate_json(raced["payload_json"]), False
+                    continue
+            return stored, True
+        assert last_error is not None
+        raise last_error
 
     def get(self, analysis_id: str) -> AgreementAnalysis | None:
         with self._connect() as connection:

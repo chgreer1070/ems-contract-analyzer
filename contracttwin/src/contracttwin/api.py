@@ -323,13 +323,11 @@ def _import_obligations_csv(
         source_filename=source_filename,
     )
     repository = get_repository()
-    prior = {item.analysis_id for item in repository.versions(parsed.agreement_key)}
-    try:
-        stored = repository.save(analysis, parsed.agreement_key)
-    except sqlite3.IntegrityError:
-        stored = repository.save(analysis, parsed.agreement_key)
-    import_result = "reused" if stored.analysis_id in prior else "created"
-    action = "reading.reused" if import_result == "reused" else "reading.created"
+    # created/reused comes from the store itself so overlapping identical imports
+    # cannot both report "created" from a stale versions() snapshot.
+    stored, created = repository.save_with_status(analysis, parsed.agreement_key)
+    import_result = "created" if created else "reused"
+    action = "reading.created" if created else "reading.reused"
     repository.append_audit(
         actor,
         action,
