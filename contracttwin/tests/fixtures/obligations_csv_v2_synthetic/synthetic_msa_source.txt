@@ -1,0 +1,19 @@
+EXAMPLE DATA - FICTIONAL AGREEMENT FOR SOFTWARE TESTING ONLY
+
+Master Supply Agreement
+
+Agreement key: helios-msa-2026-03-01
+
+Signed: 2026-03-01
+
+This fictional electronics manufacturing services Master Supply Agreement is between the Manufacturer ("Flex") and Helios Mobility Systems, Inc. ("Customer").
+
+1. Pricing. Flex shall send Helios Mobility Systems, Inc. the initial controller price list, at a fictional unit price of USD 37.25, within 14 days after signing this Agreement.
+
+2. Non-cancellable and non-returnable components. Helios Mobility Systems, Inc. shall approve in writing any non-cancellable, non-returnable component purchase before Flex places that purchase.
+
+3. Excess and obsolete inventory. The parties shall jointly review excess and obsolete circuit-board inventory and agree on a disposal plan within 9 business days after Flex reports such inventory.
+
+4. Timed notice of shipment defects. Helios Mobility Systems, Inc. shall notify Flex within 6 days after receiving a shipment that contains damaged or incorrect assemblies.
+
+5. Notice of factory changes. Flex shall notify Helios Mobility Systems, Inc. if Flex changes the factory where the controller assemblies are manufactured.
