@@ -1253,3 +1253,144 @@ def test_ct05_word_substituted_firm_period_keeps_product_scope() -> None:
     assert result.firm_period_days == 90
     assert result.allowed_reduction_units == "2000"
     assert result.reason is None
+
+
+def test_ct06_ncnr_purchase_deadline_is_not_firm_period() -> None:
+    # PR #52 P2 5078942849: a post-cancellation NCNR purchase deadline must never
+    # bind as Firm Period duration when no Firm Period clause remains.
+    no_firm = (
+        HARBORLINE_BASE.replace(
+            '1.2 "Firm Period" means the first ninety (90) days of the then-current rolling forecast.\n\n',
+            "",
+        ).replace(
+            "3.1 Firm Period. The first ninety (90) days of each rolling forecast are "
+            "non-cancellable and non-returnable (NCNR).",
+            "3.1 NCNR Purchase Deadline. Customer shall purchase all NCNR materials within "
+            "ninety (90) days of cancellation.",
+        )
+    )
+    result = run_forecast_scenario(
+        _base_only(no_firm),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.firm_period_days is None
+    assert result.allowed_reduction_units is None
+    assert result.forecast_revenue_removed is None
+    assert result.combined_eo_value is None
+    assert result.eo_trigger_met is None
+    assert "supported clause shape" in (result.reason or "")
+
+
+def test_ct06_reduction_percent_of_previous_quarter_forecast_cannot_be_determined() -> None:
+    # PR #52 P2 5078942856: a percentage of a different baseline must not be applied
+    # to the scenario's current forecast.
+    other_baseline = HARBORLINE_BASE.replace(
+        "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "without creating NCNR liability.",
+        "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+        "of the previous quarter's forecast without creating NCNR liability.",
+    )
+    result = run_forecast_scenario(
+        _base_only(other_baseline),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.flexibility_percent is None
+    assert result.forecast_revenue_removed is None
+    assert result.combined_eo_value is None
+    assert "baseline" in (result.reason or "").lower()
+
+
+def test_ct06_unsupported_reduction_baselines_cannot_be_determined() -> None:
+    cases = (
+        "of the prior quarter's forecast",
+        "of the prior month's forecast",
+        "of the annual baseline",
+        "of last year's forecast",
+    )
+    for baseline in cases:
+        other = HARBORLINE_BASE.replace(
+            "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+            "without creating NCNR liability.",
+            "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+            f"{baseline} without creating NCNR liability.",
+        )
+        result = run_forecast_scenario(
+            _base_only(other),
+            product="NW-100",
+            forecast_units=10_000,
+            proposed_reduction_units=1_500,
+            timing="outside_firm_period",
+        )
+        assert result.determination == "cannot_be_determined", baseline
+        assert result.allowed_reduction_units is None, baseline
+        assert "baseline" in (result.reason or "").lower(), baseline
+
+
+def test_ct06_supported_current_forecast_baseline_still_binds() -> None:
+    cases = (
+        "of the current forecast",
+        "of the submitted forecast",
+        "of the rolling forecast",
+        "of the then-current forecast",
+        "of the forecast",
+    )
+    for baseline in cases:
+        supported = HARBORLINE_BASE.replace(
+            "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+            "without creating NCNR liability.",
+            "Customer may reduce the forecast outside the Firm Period by up to twenty percent (20%) "
+            f"{baseline} without creating NCNR liability.",
+        )
+        result = run_forecast_scenario(
+            _base_only(supported),
+            product="NW-100",
+            forecast_units=10_000,
+            proposed_reduction_units=1_500,
+            timing="outside_firm_period",
+        )
+        assert result.determination == "supported", baseline
+        assert result.status == "Within stated flexibility", baseline
+        assert result.flexibility_percent == "20", baseline
+        assert result.allowed_reduction_units == "2000", baseline
+        assert result.reason is None, baseline
+
+
+def test_ct06_purchase_window_with_firm_period_keyword_still_rejects_alone() -> None:
+    # Unsupported shape: day count near "Firm Period" that is still a purchase window,
+    # not "first N days of the rolling forecast are NCNR".
+    unsupported = (
+        HARBORLINE_BASE.replace(
+            '1.2 "Firm Period" means the first ninety (90) days of the then-current rolling forecast.\n\n',
+            "",
+        ).replace(
+            "3.1 Firm Period. The first ninety (90) days of each rolling forecast are "
+            "non-cancellable and non-returnable (NCNR).",
+            "3.1 Firm Period Purchase. Customer shall purchase Firm Period NCNR materials within "
+            "ninety (90) days after cancellation.",
+        )
+    )
+    result = run_forecast_scenario(
+        _base_only(unsupported),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.firm_period_days is None
+    assert "supported clause shape" in (result.reason or "")
