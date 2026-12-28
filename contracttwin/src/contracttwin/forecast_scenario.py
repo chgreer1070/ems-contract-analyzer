@@ -36,9 +36,24 @@ NOTICE_POINTER = (
     "recalculate notice dates."
 )
 STANDARD_MATERIALS_LABEL = "Standard materials: not calculated"
+STANDARD_MATERIALS_BOTH_INPUTS_NOTE = (
+    "Standard materials: both the actual cost and the days between purchase and "
+    "the forecast demand date are needed."
+)
+STANDARD_MATERIALS_WITHIN_FLEX_NOTE = (
+    "The reduction does not exceed stated flexibility. Standard materials are not "
+    "valued for this scenario."
+)
+STANDARD_MATERIALS_OUTSIDE_WINDOW_NOTE = (
+    "The cited standard-materials purchase-window condition is not met."
+)
 
 Determination = Literal["supported", "cannot_be_determined"]
 FlexibilityStatus = Literal["Within stated flexibility", "Exceeds stated flexibility"]
+StandardMaterialsStatus = Literal[
+    "Within the standard-materials purchase window",
+    "Outside the standard-materials purchase window",
+]
 Timing = Literal["outside_firm_period", "inside_firm_period"]
 
 _REVENUE_SCALE = Decimal("0.01")
@@ -153,6 +168,10 @@ _EO_OR_LIABILITY_CHANGE = re.compile(
     r"unique\s+materials|finished\s+goods|liability\s+for)\b",
     re.IGNORECASE,
 )
+_STANDARD_MATERIALS_CHANGE = re.compile(
+    r"\b(?:section\s+4\.2|standard\s+materials?)\b",
+    re.IGNORECASE,
+)
 _FORECAST_SCHEDULE_LINE = re.compile(
     r"\bforecast\s+schedule\b|\bschedule\b[^\n]{0,40}\bforecast\b",
     re.IGNORECASE,
@@ -233,6 +252,31 @@ _NCNR_PURCHASE_DEADLINE = re.compile(
 )
 _FIRM_PERIOD_MENTION = re.compile(r"\bfirm\s+period\b", re.IGNORECASE)
 _STANDARD_MATERIALS = re.compile(r"\bstandard\s+materials?\b", re.IGNORECASE)
+# Harborline §4.2 form only: customer liability for E&O standard materials when
+# purchased within N days of the forecast demand date. Extra conditions, other
+# reference dates, and non-day units are outside this allowlist.
+_STANDARD_MATERIALS_WINDOW_DAYS = (
+    r"(?:(?P<label>[A-Za-z\-]+)\s+\((?P<d1>\d+)\)\s+days?|(?P<d2>\d+)\s+days?)"
+)
+_SUPPORTED_STANDARD_MATERIALS = re.compile(
+    # Heading may be "4.2 Standard Materials." or the title alone after section split.
+    rf"^(?:(?:\d+(?:\.\d+)*\s+)?Standard\s+Materials\.\s+)?"
+    rf"{_CUSTOMER_SIDE_PARTY}\s+{_EO_LIABILITY_VERB}\s+"
+    rf"for\s+(?:Excess\s+and\s+Obsolete\s+)?standard\s+materials?\s+"
+    rf"only\s+when\s+those\s+materials\s+were\s+purchased\s+within\s+"
+    rf"{_STANDARD_MATERIALS_WINDOW_DAYS}\s+"
+    rf"of\s+the\s+forecast\s+demand\s+date\.?\s*$",
+    re.IGNORECASE,
+)
+_STANDARD_MATERIALS_LIABILITY_MENTION = re.compile(
+    rf"\b(?:{_CUSTOMER_SIDE_PARTY}|{_SUPPLIER_SIDE_PARTY})\s+{_EO_LIABILITY_VERB}\b"
+    rf"(?:(?!\n\n)[\s\S]){{0,240}}?"
+    rf"\bstandard\s+materials?\b|"
+    rf"\bstandard\s+materials?\b"
+    rf"(?:(?!\n\n)[\s\S]){{0,240}}?"
+    rf"\b(?:{_CUSTOMER_SIDE_PARTY}|{_SUPPLIER_SIDE_PARTY})\s+{_EO_LIABILITY_VERB}\b",
+    re.IGNORECASE,
+)
 
 # Strict Firm Period duration allowlist. Extracted ncnr_days alone is not enough:
 # a post-cancellation NCNR purchase deadline also carries that attribute and must
@@ -320,6 +364,10 @@ class ForecastScenarioResult(BaseModel):
     eo_trigger_met: bool | None = None
     eo_trigger_note: str | None = None
     standard_materials_note: str | None = None
+    standard_materials_status: StandardMaterialsStatus | None = None
+    standard_materials_window_days: int | None = None
+    standard_materials_value: str | None = None
+    standard_materials_withheld_reason: str | None = None
     price_withheld_reason: str | None = None
     eo_withheld_reason: str | None = None
     flexibility_citation: ForecastScenarioCitation | None = None
@@ -344,6 +392,8 @@ def run_forecast_scenario(
     timing: Timing,
     unique_materials_actual_cost_usd: str | int | Decimal | None = None,
     finished_goods_units: int | None = None,
+    standard_materials_actual_cost_usd: str | int | Decimal | None = None,
+    purchase_to_demand_days: str | int | None = None,
 ) -> ForecastScenarioResult:
     """Analyze text in memory and return one temporary forecast-reduction scenario."""
 
@@ -357,6 +407,8 @@ def run_forecast_scenario(
         timing=timing,
         unique_materials_actual_cost_usd=unique_materials_actual_cost_usd,
         finished_goods_units=finished_goods_units,
+        standard_materials_actual_cost_usd=standard_materials_actual_cost_usd,
+        purchase_to_demand_days=purchase_to_demand_days,
         document_texts=document_texts,
     )
 
@@ -370,6 +422,8 @@ def evaluate_forecast_scenario(
     timing: Timing,
     unique_materials_actual_cost_usd: str | int | Decimal | None = None,
     finished_goods_units: int | None = None,
+    standard_materials_actual_cost_usd: str | int | Decimal | None = None,
+    purchase_to_demand_days: str | int | None = None,
     document_texts: list[str] | None = None,
 ) -> ForecastScenarioResult:
     """Evaluate one forecast-reduction scenario from an already-built reading."""
@@ -386,6 +440,13 @@ def evaluate_forecast_scenario(
     finished_goods = _optional_finished_goods(finished_goods_units, reduction=reduction)
     unique_supplied = unique_materials_actual_cost_usd is not None and str(unique_materials_actual_cost_usd).strip() != ""
     finished_supplied = finished_goods_units is not None
+    standard_cost = _optional_standard_materials_cost(standard_materials_actual_cost_usd)
+    purchase_days = _optional_purchase_to_demand_days(purchase_to_demand_days)
+    standard_cost_supplied = (
+        standard_materials_actual_cost_usd is not None
+        and str(standard_materials_actual_cost_usd).strip() != ""
+    )
+    purchase_days_supplied = purchase_to_demand_days is not None and str(purchase_to_demand_days).strip() != ""
 
     base = ForecastScenarioResult(
         determination="cannot_be_determined",
@@ -528,15 +589,6 @@ def evaluate_forecast_scenario(
         sku=sku,
         flexibility_section=flex_fact.section,
     )
-    standard_section = _standard_materials_section(analysis)
-    if standard_section is not None:
-        update["standard_materials_note"] = STANDARD_MATERIALS_LABEL
-        update["standard_materials_citation"] = ForecastScenarioCitation(
-            document_id=standard_section.document_id,
-            document_name=standard_section.document_name,
-            section=standard_section.section,
-            quote=standard_section.title,
-        )
 
     if status == "Within stated flexibility":
         update["eo_trigger_met"] = False
@@ -578,6 +630,21 @@ def evaluate_forecast_scenario(
                             _REVENUE_SCALE, rounding=ROUND_HALF_UP
                         )
                         update["combined_eo_value"] = _format_revenue(combined)
+
+    # Standard-materials value is never folded into unique/finished/combined E&O or
+    # forecast revenue. It does not depend on unit price.
+    update.update(
+        _standard_materials_result(
+            analysis,
+            texts,
+            sku=sku,
+            flexibility_status=status,
+            cost_supplied=standard_cost_supplied,
+            days_supplied=purchase_days_supplied,
+            standard_cost=standard_cost,
+            purchase_days=purchase_days,
+        )
+    )
 
     return base.model_copy(update=update)
 
@@ -903,6 +970,10 @@ def _eligible_eo_clause(
         if section.operative
         and section.section
         and _EO_OR_LIABILITY_CHANGE.search(section.title or "")
+        # Standard-materials purchase-window clauses (Harborline §4.2) also mention
+        # Excess and Obsolete, but an unapplied §4.2 amendment must not withhold
+        # unique/finished-goods E&O dollars under §4.1.
+        and not _is_standard_materials_only_clause(section.title or "")
     }
     stale_eo = _unapplied_eo_reason(analysis.warnings, eo_sections)
     if stale_eo is not None:
@@ -1292,33 +1363,247 @@ def _eo_scenario_citation(
     )
 
 
-def _standard_materials_section(analysis: AgreementAnalysis):
-    matches = [
-        section
-        for section in analysis.operative_sections
-        if section.operative and _STANDARD_MATERIALS.search(section.title or "")
-    ]
-    if len(matches) == 1:
-        return matches[0]
-    # Fall back to the fact that carries the standard-material window.
+def _is_standard_materials_only_clause(text: str) -> bool:
+    """True for a standard-materials window clause that is not unique/finished E&O."""
+
+    if not _STANDARD_MATERIALS.search(text):
+        return False
+    if _UNIQUE_AT_ACTUAL_COST.search(text) or _FINISHED_AT_CONTRACT_PRICE.search(text):
+        return False
+    if _UNIQUE_AT_CONTRACT_PRICE.search(text) or _FINISHED_AT_ACTUAL_COST.search(text):
+        return False
+    return True
+
+
+def _standard_materials_window_days(match: re.Match[str]) -> int:
+    raw = match.groupdict().get("d1") or match.groupdict().get("d2")
+    assert raw is not None
+    return int(raw)
+
+
+def _standard_materials_result(
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+    *,
+    sku: str,
+    flexibility_status: FlexibilityStatus,
+    cost_supplied: bool,
+    days_supplied: bool,
+    standard_cost: Decimal | None,
+    purchase_days: int | None,
+) -> dict[str, object]:
+    """Build the separate standard-materials line. Never folds into other totals."""
+
+    section, window_days, reason = _eligible_standard_materials_clause(
+        analysis,
+        document_texts,
+        sku=sku,
+    )
+    citation: ForecastScenarioCitation | None = None
+    if section is not None:
+        citation = _eo_scenario_citation(section, analysis, document_texts)
+
+    # Both blank: CT-05 unchanged — quote Section 4.2 as not calculated when present.
+    if not cost_supplied and not days_supplied:
+        if section is None and citation is None:
+            # Keep a citation when an unsupported / multi-clause section still exists.
+            fallback = _standard_materials_citation_fallback(analysis, document_texts)
+            if fallback is not None:
+                return {
+                    "standard_materials_note": STANDARD_MATERIALS_LABEL,
+                    "standard_materials_citation": fallback,
+                }
+            return {}
+        return {
+            "standard_materials_note": STANDARD_MATERIALS_LABEL,
+            "standard_materials_citation": citation,
+        }
+
+    # Only one input (including explicit 0 cost with blank days): both needed.
+    if cost_supplied != days_supplied:
+        result: dict[str, object] = {
+            "standard_materials_note": STANDARD_MATERIALS_BOTH_INPUTS_NOTE,
+        }
+        if citation is not None:
+            result["standard_materials_citation"] = citation
+        else:
+            fallback = _standard_materials_citation_fallback(analysis, document_texts)
+            if fallback is not None:
+                result["standard_materials_citation"] = fallback
+        return result
+
+    # Both supplied. Within flexibility: never value standard materials.
+    if flexibility_status == "Within stated flexibility":
+        result = {
+            "standard_materials_note": STANDARD_MATERIALS_WITHIN_FLEX_NOTE,
+        }
+        if citation is not None:
+            result["standard_materials_citation"] = citation
+            if window_days is not None:
+                result["standard_materials_window_days"] = window_days
+        else:
+            fallback = _standard_materials_citation_fallback(analysis, document_texts)
+            if fallback is not None:
+                result["standard_materials_citation"] = fallback
+        return result
+
+    if section is None or window_days is None:
+        return {
+            "standard_materials_withheld_reason": reason
+            or (
+                "No operative standard-materials purchase-window clause in a supported "
+                "shape was found, so standard materials cannot be valued."
+            ),
+        }
+
+    assert standard_cost is not None and purchase_days is not None
+    assert citation is not None
+    if purchase_days <= window_days:
+        return {
+            "standard_materials_status": "Within the standard-materials purchase window",
+            "standard_materials_window_days": window_days,
+            "standard_materials_value": _format_revenue(standard_cost),
+            "standard_materials_citation": citation,
+        }
+    return {
+        "standard_materials_status": "Outside the standard-materials purchase window",
+        "standard_materials_window_days": window_days,
+        "standard_materials_note": STANDARD_MATERIALS_OUTSIDE_WINDOW_NOTE,
+        "standard_materials_citation": citation,
+    }
+
+
+def _standard_materials_citation_fallback(
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+) -> ForecastScenarioCitation | None:
+    """Cite an operative standard-materials section even when the shape is withheld."""
+
+    texts_by_id = _document_texts_by_id(analysis, document_texts)
+    for section in analysis.operative_sections:
+        if not section.operative:
+            continue
+        text = _conformed_section_evaluation_text(
+            section,
+            analysis,
+            document_texts,
+            texts_by_id,
+        )
+        if _STANDARD_MATERIALS.search(text):
+            return _eo_scenario_citation(section, analysis, document_texts)
     for fact in analysis.facts:
         if (
             fact.operative
             and "standard_material_window_days" in fact.attributes
             and fact.citations
         ):
-            citation = fact.citations[0]
-            return type(
-                "SectionProxy",
-                (),
-                {
-                    "document_id": citation.document_id,
-                    "document_name": citation.document_name,
-                    "section": citation.section or fact.section,
-                    "title": citation.quote,
-                },
-            )()
+            return _scenario_citation(fact)
     return None
+
+
+def _eligible_standard_materials_clause(
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+    *,
+    sku: str | None = None,
+) -> tuple[object | None, int | None, str]:
+    """Bind standard-materials dollars only on the Harborline §4.2 allowlist shape.
+
+    Supported shape: affirmative customer liability for Excess and Obsolete
+    standard materials only when purchased within N days of the forecast demand
+    date. Conditional extras, negated/supplier liability, other reference dates,
+    week/month windows, product scope away from the selected SKU, a second
+    operative standard-materials clause, and unapplied Section 4.2 amendments
+    all withhold.
+    """
+
+    sm_sections = {
+        section.section
+        for section in analysis.operative_sections
+        if section.operative
+        and section.section
+        and _STANDARD_MATERIALS_CHANGE.search(section.title or "")
+    }
+    stale = _unapplied_section_reason(
+        analysis.warnings,
+        sm_sections,
+        label="Section 4.2 or the standard-materials clause",
+        outcome="standard materials cannot be valued",
+    )
+    if stale is None:
+        for warning in analysis.warnings:
+            if _UNAPPLIED_AMENDMENT.search(warning) and _STANDARD_MATERIALS_CHANGE.search(warning):
+                stale = (
+                    "An amendment that changes Section 4.2 or the standard-materials clause "
+                    "was not applied, so standard materials cannot be valued."
+                )
+                break
+    if stale is not None:
+        return None, None, stale
+
+    texts_by_id = _document_texts_by_id(analysis, document_texts)
+    candidates: list[tuple[object, str]] = []
+    for section in analysis.operative_sections:
+        if not section.operative:
+            continue
+        text = _conformed_section_evaluation_text(
+            section,
+            analysis,
+            document_texts,
+            texts_by_id,
+        )
+        if not _STANDARD_MATERIALS.search(text):
+            continue
+        if not _STANDARD_MATERIALS_LIABILITY_MENTION.search(text):
+            continue
+        candidates.append((section, text))
+
+    if not candidates:
+        return (
+            None,
+            None,
+            "No operative standard-materials purchase-window clause was found, "
+            "so standard materials cannot be valued.",
+        )
+    if len(candidates) != 1:
+        return (
+            None,
+            None,
+            "More than one operative standard-materials clause applies, "
+            "so standard materials cannot be valued.",
+        )
+
+    section, text = candidates[0]
+    if sku is not None:
+        named = {match.group(1) for match in _NAMED_PRODUCT.finditer(text)}
+        if named and sku not in named:
+            return (
+                None,
+                None,
+                f"The cited standard-materials clause does not apply to product {sku}, "
+                "so standard materials cannot be valued.",
+            )
+
+    # Collapse whitespace so a wrapped section heading + body still matches.
+    compact = " ".join(text.split())
+    match = _SUPPORTED_STANDARD_MATERIALS.match(compact)
+    if match is None:
+        return (
+            None,
+            None,
+            "The cited standard-materials clause is not in a supported purchase-window "
+            "shape, so standard materials cannot be valued.",
+        )
+    if _NEGATED_EO_LIABILITY.search(text) or _SUPPLIER_EO_LIABILITY.search(text):
+        return (
+            None,
+            None,
+            "The cited standard-materials clause does not affirmatively assign customer "
+            "liability, so standard materials cannot be valued.",
+        )
+    # The allowlist regex is end-anchored, so extra notice/approval conditions,
+    # other reference dates, and week/month windows already fail the shape match.
+    return section, _standard_materials_window_days(match), ""
 
 
 def _ncnr_purchase_citation(analysis: AgreementAnalysis) -> ForecastScenarioCitation | None:
@@ -1461,6 +1746,49 @@ def _optional_unique_cost(value: str | int | Decimal | None) -> Decimal | None:
     if amount.as_tuple().exponent < -2:
         raise ValueError("Unique materials actual cost must be a non-negative USD amount with at most two decimals.")
     return amount.quantize(_COST_SCALE, rounding=ROUND_HALF_UP)
+
+
+def _optional_standard_materials_cost(value: str | int | Decimal | None) -> Decimal | None:
+    if value is None or str(value).strip() == "":
+        return None
+    text = str(value).strip()
+    # USD-only numeric amount. Reject currency labels and non-numeric text.
+    if not re.fullmatch(r"\d+(?:\.\d{1,2})?", text):
+        raise ValueError(
+            "Standard materials actual cost must be a non-negative USD amount with at most two decimals."
+        )
+    try:
+        amount = Decimal(text)
+    except (InvalidOperation, AttributeError) as exc:
+        raise ValueError(
+            "Standard materials actual cost must be a non-negative USD amount with at most two decimals."
+        ) from exc
+    if amount.is_nan() or amount.is_infinite() or amount < 0:
+        raise ValueError(
+            "Standard materials actual cost must be a non-negative USD amount with at most two decimals."
+        )
+    return amount.quantize(_COST_SCALE, rounding=ROUND_HALF_UP)
+
+
+def _optional_purchase_to_demand_days(value: str | int | None) -> int | None:
+    if value is None or (isinstance(value, str) and value.strip() == ""):
+        return None
+    if isinstance(value, bool):
+        raise ValueError(
+            "Days between purchase and the forecast demand date must be a non-negative whole number."
+        )
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError(
+                "Days between purchase and the forecast demand date must be a non-negative whole number."
+            )
+        return value
+    text = str(value).strip()
+    if not re.fullmatch(r"\d+", text):
+        raise ValueError(
+            "Days between purchase and the forecast demand date must be a non-negative whole number."
+        )
+    return int(text)
 
 
 def _optional_finished_goods(value: int | None, *, reduction: Decimal) -> int | None:

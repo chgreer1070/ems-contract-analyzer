@@ -182,6 +182,8 @@ def create_app() -> FastAPI:
                 timing=timing,
                 unique_materials_actual_cost_usd=unique_cost,
                 finished_goods_units=finished_goods,
+                standard_materials_actual_cost_usd=body.standard_materials_actual_cost_usd,
+                purchase_to_demand_days=body.purchase_to_demand_days,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -329,6 +331,8 @@ class ForecastScenarioRequest(BaseModel):
     timing: str
     unique_materials_actual_cost_usd: str | int | float | None = None
     finished_goods_units: int | None = None
+    standard_materials_actual_cost_usd: str | int | float | None = None
+    purchase_to_demand_days: str | int | None = None
 
 
 def require_api_key(

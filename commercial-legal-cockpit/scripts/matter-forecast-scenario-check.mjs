@@ -47,6 +47,15 @@ assert.match(panel, /requireUnitPrice:\s*false/);
 assert.match(panel, /data-testid="forecast-scenario-product"/);
 assert.match(panel, /list="forecast-scenario-product-options"/);
 assert.match(panel, /Enter a product \(for example NW-100\)/);
+assert.match(panel, /data-testid="forecast-scenario-standard-cost"/);
+assert.match(panel, /data-testid="forecast-scenario-purchase-days"/);
+assert.match(panel, /data-testid="forecast-scenario-standard-status"/);
+assert.match(panel, /data-testid="forecast-scenario-standard-value"/);
+assert.match(panel, /data-testid="forecast-scenario-standard-withheld"/);
+assert.match(route, /standard_materials_actual_cost_usd/);
+assert.match(route, /purchase_to_demand_days/);
+assert.match(route, /standardMaterialsStatus/);
+assert.doesNotMatch(panel, /standardMaterialsValue\s*[\+\-\*]/);
 assert.doesNotMatch(
   panel,
   /data-testid="forecast-scenario-product"[\s\S]*?disabled=\{products\.length === 0\}/,
@@ -66,6 +75,8 @@ assert.deepEqual(
     timing: "outside_firm_period",
     uniqueMaterialsActualCostUsd: null,
     finishedGoodsUnits: null,
+    standardMaterialsActualCostUsd: null,
+    purchaseToDemandDays: null,
   },
 );
 assert.deepEqual(
@@ -84,6 +95,48 @@ assert.deepEqual(
     timing: "outside_firm_period",
     uniqueMaterialsActualCostUsd: "4500.00",
     finishedGoodsUnits: 400,
+    standardMaterialsActualCostUsd: null,
+    purchaseToDemandDays: null,
+  },
+);
+assert.deepEqual(
+  parseForecastScenarioInputs({
+    product: "NW-100",
+    forecastUnits: 10000,
+    proposedReductionUnits: 3000,
+    timing: "outside_firm_period",
+    standardMaterialsActualCostUsd: "3000.00",
+    purchaseToDemandDays: 45,
+  }),
+  {
+    product: "NW-100",
+    forecastUnits: 10000,
+    proposedReductionUnits: 3000,
+    timing: "outside_firm_period",
+    uniqueMaterialsActualCostUsd: null,
+    finishedGoodsUnits: null,
+    standardMaterialsActualCostUsd: "3000.00",
+    purchaseToDemandDays: 45,
+  },
+);
+assert.deepEqual(
+  parseForecastScenarioInputs({
+    product: "NW-100",
+    forecastUnits: 10000,
+    proposedReductionUnits: 3000,
+    timing: "outside_firm_period",
+    standardMaterialsActualCostUsd: "0",
+    purchaseToDemandDays: 0,
+  }),
+  {
+    product: "NW-100",
+    forecastUnits: 10000,
+    proposedReductionUnits: 3000,
+    timing: "outside_firm_period",
+    uniqueMaterialsActualCostUsd: null,
+    finishedGoodsUnits: null,
+    standardMaterialsActualCostUsd: "0",
+    purchaseToDemandDays: 0,
   },
 );
 
@@ -96,6 +149,12 @@ for (const bad of [
   { product: "NW-100", forecastUnits: 10000, proposedReductionUnits: 1000, timing: "outside_firm_period", uniqueMaterialsActualCostUsd: "-1" },
   { product: "NW-100", forecastUnits: 10000, proposedReductionUnits: 1000, timing: "outside_firm_period", uniqueMaterialsActualCostUsd: "1.234" },
   { product: "NW-100", forecastUnits: 10000, proposedReductionUnits: 3000, timing: "outside_firm_period", finishedGoodsUnits: 3001 },
+  { product: "NW-100", forecastUnits: 10000, proposedReductionUnits: 3000, timing: "outside_firm_period", standardMaterialsActualCostUsd: "-1" },
+  { product: "NW-100", forecastUnits: 10000, proposedReductionUnits: 3000, timing: "outside_firm_period", standardMaterialsActualCostUsd: "1.234" },
+  { product: "NW-100", forecastUnits: 10000, proposedReductionUnits: 3000, timing: "outside_firm_period", standardMaterialsActualCostUsd: "EUR 3000" },
+  { product: "NW-100", forecastUnits: 10000, proposedReductionUnits: 3000, timing: "outside_firm_period", purchaseToDemandDays: -1 },
+  { product: "NW-100", forecastUnits: 10000, proposedReductionUnits: 3000, timing: "outside_firm_period", purchaseToDemandDays: "45.5" },
+  { product: "NW-100", forecastUnits: 10000, proposedReductionUnits: 3000, timing: "outside_firm_period", purchaseToDemandDays: "abc" },
   { product: "", forecastUnits: 10000, proposedReductionUnits: 1000, timing: "outside_firm_period" },
 ]) {
   assert.throws(
@@ -248,6 +307,10 @@ mockScenario = {
   eo_trigger_met: false,
   eo_trigger_note: "The cited E&O trigger is not met by this reduction.",
   standard_materials_note: "Standard materials: not calculated",
+  standard_materials_status: null,
+  standard_materials_window_days: null,
+  standard_materials_value: null,
+  standard_materials_withheld_reason: null,
   price_withheld_reason: null,
   eo_withheld_reason: null,
   flexibility_citation: {
@@ -321,6 +384,22 @@ assert.equal(lastServiceBody.unique_materials_actual_cost_usd, "4500.00");
 assert.equal(lastServiceBody.finished_goods_units, 400);
 assert.equal(lastServiceBody.amendments.length, 1);
 
+const withStandardMaterials = await call("synthetic-matter", {
+  baseDocumentId: msaId,
+  amendmentDocumentIds: [amendId],
+  product: "NW-100",
+  forecastUnits: "10000",
+  proposedReductionUnits: "3000",
+  timing: "outside_firm_period",
+  uniqueMaterialsActualCostUsd: "4500.00",
+  finishedGoodsUnits: "400",
+  standardMaterialsActualCostUsd: "3000.00",
+  purchaseToDemandDays: "45",
+});
+assert.equal(withStandardMaterials.status, 200);
+assert.equal(lastServiceBody.standard_materials_actual_cost_usd, "3000.00");
+assert.equal(lastServiceBody.purchase_to_demand_days, 45);
+
 for (const payload of [
   { baseDocumentId: msaId, amendmentDocumentIds: [], product: "NW-100", forecastUnits: "0", proposedReductionUnits: "1", timing: "outside_firm_period" },
   { baseDocumentId: msaId, amendmentDocumentIds: [], product: "NW-100", forecastUnits: "10000", proposedReductionUnits: "10001", timing: "outside_firm_period" },
@@ -333,6 +412,26 @@ for (const payload of [
     proposedReductionUnits: "3000",
     timing: "outside_firm_period",
     finishedGoodsUnits: "3001",
+  },
+  {
+    baseDocumentId: msaId,
+    amendmentDocumentIds: [],
+    product: "NW-100",
+    forecastUnits: "10000",
+    proposedReductionUnits: "3000",
+    timing: "outside_firm_period",
+    standardMaterialsActualCostUsd: "-1",
+    purchaseToDemandDays: "45",
+  },
+  {
+    baseDocumentId: msaId,
+    amendmentDocumentIds: [],
+    product: "NW-100",
+    forecastUnits: "10000",
+    proposedReductionUnits: "3000",
+    timing: "outside_firm_period",
+    standardMaterialsActualCostUsd: "3000.00",
+    purchaseToDemandDays: "45.5",
   },
   { baseDocumentId: msaId, amendmentDocumentIds: [], product: "", forecastUnits: "10000", proposedReductionUnits: "1000", timing: "outside_firm_period" },
 ]) {

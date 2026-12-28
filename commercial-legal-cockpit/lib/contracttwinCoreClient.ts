@@ -295,6 +295,8 @@ export type ContractTwinForecastScenarioRequest = ContractTwinAgreementRequest &
   timing: "outside_firm_period" | "inside_firm_period";
   unique_materials_actual_cost_usd?: string | number | null;
   finished_goods_units?: number | null;
+  standard_materials_actual_cost_usd?: string | number | null;
+  purchase_to_demand_days?: string | number | null;
 };
 
 export type ContractTwinForecastScenarioResult = {
@@ -320,6 +322,13 @@ export type ContractTwinForecastScenarioResult = {
   eo_trigger_met: boolean | null;
   eo_trigger_note: string | null;
   standard_materials_note: string | null;
+  standard_materials_status:
+    | "Within the standard-materials purchase window"
+    | "Outside the standard-materials purchase window"
+    | null;
+  standard_materials_window_days: number | null;
+  standard_materials_value: string | null;
+  standard_materials_withheld_reason: string | null;
   price_withheld_reason: string | null;
   eo_withheld_reason: string | null;
   flexibility_citation: ContractTwinCitation | null;

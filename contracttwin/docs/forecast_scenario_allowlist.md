@@ -1,9 +1,11 @@
-# Forecast-scenario clause allowlist (CT-06)
+# Forecast-scenario clause allowlist (CT-06 / CT-07)
 
-`forecast_scenario.py` binds Firm Period duration, downside flexibility, and E&O
-inventory dollars only on the shapes below. Any other shape withholds
-determination (`cannot_be_determined`) with a reason. This is a reading aid, not
-a legal conclusion.
+`forecast_scenario.py` binds Firm Period duration, downside flexibility, E&O
+inventory dollars, and standard-materials purchase-window value only on the
+shapes below. Unsupported Firm Period / flexibility shapes withhold determination
+(`cannot_be_determined`) with a reason. Unsupported standard-materials shapes
+withhold only the standard-materials line; the rest of a supported CT-05 result
+is unchanged. This is a reading aid, not a legal conclusion.
 
 Default rule: **if a clause is not an explicitly supported shape, withhold.**
 
@@ -79,3 +81,31 @@ Supported shape (all required):
 - Product scope, when named, must include the selected product
 
 Withhold E&O dollars (unit split may still be returned) when liability is negated or supplier-side, valuation bases are swapped or missing, the trigger is within flexibility, the clause is conditional, or more than one operative E&O clause applies.
+
+## 4. Standard-materials purchase window (CT-07)
+
+Supported shape (Harborline Section 4.2 form):
+
+- Affirmative customer liability for Excess and Obsolete standard materials
+- Unconditional except the purchase window itself
+- Window: purchased within `N` days of the forecast demand date
+- Reading: `N` days or fewer between purchase and demand date, either direction; exactly `N` is inside
+- Day units only
+
+Example:
+
+`Customer shall be liable for Excess and Obsolete standard materials only when those materials were purchased within sixty (60) days of the forecast demand date.`
+
+A dated amendment that replaces Section 4.2 (for example with a thirty (30) day window) controls over the superseded base clause and is cited as the controlling amendment.
+
+Withhold **only** the standard-materials result (unique materials, finished goods, combined E&O, and forecast revenue remain as in CT-05) when:
+
+- The clause is conditional (extra notice/approval prerequisite beyond the purchase window)
+- Liability is negated or supplier-side
+- The clause is product-scoped to another product
+- The reference date is not the forecast demand date (for example the purchase order date)
+- The window is stated in weeks or months
+- More than one operative standard-materials clause applies
+- An amendment touching Section 4.2 / the standard-materials clause was not applied
+
+Standard-materials value is never added to unique-materials, finished-goods, combined E&O, or forecast revenue removed. It does not depend on unit price, so an unapplied pricing amendment does not withhold it.

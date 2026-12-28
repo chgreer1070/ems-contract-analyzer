@@ -1616,3 +1616,448 @@ def test_ct06_reduction_grant_baseline_variants_still_withhold() -> None:
         assert result.determination == "cannot_be_determined", phrase
         assert result.allowed_reduction_units is None, phrase
         assert "baseline" in (result.reason or "").lower(), phrase
+
+
+# --- CT-07: standard-materials purchase-window valuation ---
+
+STANDARD_MATERIALS_30_DAY_AMENDMENT = (
+    'This Amendment No. 3 is entered into as of May 1, 2025 (the "Amendment Effective Date"), '
+    "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+    "A. Section 4.2 of the Agreement is deleted and replaced in its entirety with the following:\n\n"
+    "4.2 Standard Materials. Customer shall be liable for Excess and Obsolete standard materials "
+    "only when those materials were purchased within thirty (30) days of the forecast demand date.\n\n"
+    "E. Except as amended above, the Agreement remains in full force.\n"
+)
+
+UNAPPLIED_STANDARD_MATERIALS_AMENDMENT = (
+    'This Amendment No. 4 is entered into as of May 15, 2025 (the "Amendment Effective Date"), '
+    "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+    # Avoid the word "forecast" so CT-05's flexibility unapplied gate does not fire; this path
+    # must withhold only the standard-materials line.
+    "A. Section 4.2 of the Agreement is amended by changing the standard-materials purchase window "
+    "to forty-five (45) days.\n\n"
+    "E. Except as amended above, the Agreement remains in full force.\n"
+)
+
+
+def _harborline_with_amendments(*amendments: tuple[str, str]) -> AnalysisRequest:
+    return AnalysisRequest(
+        base_name="Harborline MSA",
+        base_text=HARBORLINE_BASE,
+        base_filename="harborline_msa.txt",
+        amendments=[(name, text, None) for name, text in amendments],
+        amendment_filenames=[f"synthetic_{index}.txt" for index, _item in enumerate(amendments, start=1)],
+    )
+
+
+def test_ct07_ac1_within_window_at_45_and_60_days() -> None:
+    for days in (45, 60):
+        result = run_forecast_scenario(
+            _with_amendment(HARBORLINE_AMENDMENT),
+            product="NW-100",
+            forecast_units=10_000,
+            proposed_reduction_units=3_000,
+            timing="outside_firm_period",
+            unique_materials_actual_cost_usd="4500.00",
+            finished_goods_units=400,
+            standard_materials_actual_cost_usd="3000.00",
+            purchase_to_demand_days=days,
+        )
+        assert result.determination == "supported", days
+        assert result.status == "Exceeds stated flexibility", days
+        assert result.combined_eo_value == "USD 9,460.00", days
+        assert result.unique_materials_value == "USD 4,500.00", days
+        assert result.finished_goods_value == "USD 4,960.00", days
+        assert result.standard_materials_status == "Within the standard-materials purchase window", days
+        assert result.standard_materials_window_days == 60, days
+        assert result.standard_materials_value == "USD 3,000.00", days
+        assert result.standard_materials_note is None, days
+        assert result.standard_materials_withheld_reason is None, days
+        assert result.assumption_label == ASSUMPTION_HEADING, days
+        assert result.standard_materials_citation is not None, days
+        assert result.standard_materials_citation.section == "4.2", days
+        assert result.standard_materials_citation.document_name in {
+            "Harborline MSA",
+            "harborline_msa.txt",
+            "Amendment No. 1",
+        }, days
+        # Never folded into other totals.
+        assert result.combined_eo_value != "USD 12,460.00", days
+
+
+def test_ct07_ac2_outside_window_at_61_and_90_days() -> None:
+    for days in (61, 90):
+        result = run_forecast_scenario(
+            _with_amendment(HARBORLINE_AMENDMENT),
+            product="NW-100",
+            forecast_units=10_000,
+            proposed_reduction_units=3_000,
+            timing="outside_firm_period",
+            unique_materials_actual_cost_usd="4500.00",
+            finished_goods_units=400,
+            standard_materials_actual_cost_usd="3000.00",
+            purchase_to_demand_days=days,
+        )
+        assert result.combined_eo_value == "USD 9,460.00", days
+        assert result.standard_materials_status == "Outside the standard-materials purchase window", days
+        assert result.standard_materials_window_days == 60, days
+        assert result.standard_materials_value is None, days
+        assert result.standard_materials_note is not None, days
+        assert "not met" in result.standard_materials_note.lower(), days
+        assert "owes nothing" not in result.standard_materials_note.lower(), days
+        assert "owes nothing" not in (result.reason or "").lower(), days
+
+
+def test_ct07_ac3_controlling_amendment_30_day_window() -> None:
+    request = _harborline_with_amendments(
+        ("Amendment No. 1", HARBORLINE_AMENDMENT),
+        ("Amendment No. 3", STANDARD_MATERIALS_30_DAY_AMENDMENT),
+    )
+    outside = run_forecast_scenario(
+        request,
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert outside.standard_materials_status == "Outside the standard-materials purchase window"
+    assert outside.standard_materials_value is None
+    assert outside.standard_materials_window_days == 30
+    assert outside.standard_materials_citation is not None
+    assert outside.standard_materials_citation.document_name == "Amendment No. 3"
+
+    inside = run_forecast_scenario(
+        request,
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=30,
+    )
+    assert inside.standard_materials_status == "Within the standard-materials purchase window"
+    assert inside.standard_materials_value == "USD 3,000.00"
+    assert inside.standard_materials_window_days == 30
+    assert inside.standard_materials_citation is not None
+    assert inside.standard_materials_citation.document_name == "Amendment No. 3"
+    assert inside.standard_materials_citation.section == "4.2"
+
+
+def test_ct07_ac4_partial_and_unsupported_inputs() -> None:
+    # (a) only cost or only days -> both inputs needed
+    only_cost = run_forecast_scenario(
+        _with_amendment(HARBORLINE_AMENDMENT),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="3000.00",
+    )
+    assert only_cost.combined_eo_value == "USD 9,460.00"
+    assert only_cost.standard_materials_value is None
+    assert only_cost.standard_materials_status is None
+    assert only_cost.standard_materials_note is not None
+    assert "both" in only_cost.standard_materials_note.lower()
+
+    only_days = run_forecast_scenario(
+        _with_amendment(HARBORLINE_AMENDMENT),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        purchase_to_demand_days=45,
+    )
+    assert only_days.combined_eo_value == "USD 9,460.00"
+    assert only_days.standard_materials_value is None
+    assert only_days.standard_materials_note is not None
+    assert "both" in only_days.standard_materials_note.lower()
+
+    zero_cost_blank_days = run_forecast_scenario(
+        _with_amendment(HARBORLINE_AMENDMENT),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="0",
+    )
+    assert zero_cost_blank_days.standard_materials_note is not None
+    assert "both" in zero_cost_blank_days.standard_materials_note.lower()
+
+    # (b) both blank -> CT-05 unchanged with not calculated
+    blank = run_forecast_scenario(
+        _with_amendment(HARBORLINE_AMENDMENT),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert blank.combined_eo_value == "USD 9,460.00"
+    assert blank.standard_materials_note == "Standard materials: not calculated"
+    assert blank.standard_materials_value is None
+    assert blank.standard_materials_status is None
+    assert blank.standard_materials_citation is not None
+    assert blank.standard_materials_citation.section == "4.2"
+
+    # (c) conditional Section 4.2
+    conditional = HARBORLINE_BASE.replace(
+        "only when those materials were purchased within sixty (60) days of the forecast demand date.",
+        "only when those materials were purchased within sixty (60) days of the forecast demand date "
+        "and Manufacturer gives notice within ten (10) days.",
+    )
+    cond = run_forecast_scenario(
+        _base_only(conditional),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert cond.combined_eo_value == "USD 9,460.00"
+    assert cond.standard_materials_value is None
+    assert cond.standard_materials_status is None
+    assert cond.standard_materials_withheld_reason is not None
+
+    # (d) different reference date
+    po_date = HARBORLINE_BASE.replace(
+        "of the forecast demand date.",
+        "of the purchase order date.",
+    )
+    other_ref = run_forecast_scenario(
+        _base_only(po_date),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert other_ref.combined_eo_value == "USD 9,460.00"
+    assert other_ref.standard_materials_value is None
+    assert other_ref.standard_materials_withheld_reason is not None
+
+    # (e) second operative standard-materials clause OR unapplied amendment
+    dual = HARBORLINE_BASE.replace(
+        "4.2 Standard Materials. Customer shall be liable for Excess and Obsolete standard materials "
+        "only when those materials were purchased within sixty (60) days of the forecast demand date.",
+        "4.2 Standard Materials. Customer shall be liable for Excess and Obsolete standard materials "
+        "only when those materials were purchased within sixty (60) days of the forecast demand date.\n\n"
+        "4.3 Alternate Standard Materials. Customer shall be liable for Excess and Obsolete standard "
+        "materials only when those materials were purchased within thirty (30) days of the forecast "
+        "demand date.",
+    )
+    second = run_forecast_scenario(
+        _base_only(dual),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert second.combined_eo_value == "USD 9,460.00"
+    assert second.standard_materials_value is None
+    assert second.standard_materials_withheld_reason is not None
+    assert "more than one" in second.standard_materials_withheld_reason.lower()
+
+    unapplied = run_forecast_scenario(
+        _with_amendment(UNAPPLIED_STANDARD_MATERIALS_AMENDMENT, "Amendment No. 4"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert unapplied.combined_eo_value == "USD 9,460.00"
+    assert unapplied.standard_materials_value is None
+    assert unapplied.standard_materials_withheld_reason is not None
+    assert "was not applied" in unapplied.standard_materials_withheld_reason.lower()
+
+    # (f) cedarline unchanged
+    cedar = run_forecast_scenario(
+        AnalysisRequest(base_name="Cedarline Terms", base_text=CEDARLINE, amendments=[]),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert cedar.determination == "cannot_be_determined"
+    assert cedar.status is None
+    assert cedar.standard_materials_value is None
+    assert cedar.standard_materials_status is None
+
+
+def test_ct07_ac5_invalid_inputs_http_400() -> None:
+    base_doc = {"name": "Harborline MSA", "role": "base", "text": HARBORLINE_BASE}
+    for payload in (
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": -1,
+            "purchase_to_demand_days": 45,
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": "1.234",
+            "purchase_to_demand_days": 45,
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": "EUR 3000",
+            "purchase_to_demand_days": 45,
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": "3000.00",
+            "purchase_to_demand_days": -1,
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": "3000.00",
+            "purchase_to_demand_days": "45.5",
+            "base": base_doc,
+        },
+        {
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": "3000.00",
+            "purchase_to_demand_days": "abc",
+            "base": base_doc,
+        },
+    ):
+        response = client.post("/v1/forecast-scenarios", json=payload)
+        assert response.status_code == 400, payload
+        assert "determination" not in response.json() or response.json().get("determination") is None
+
+    ok_zero = client.post(
+        "/v1/forecast-scenarios",
+        json={
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "standard_materials_actual_cost_usd": "0.00",
+            "purchase_to_demand_days": 0,
+            "base": base_doc,
+        },
+    )
+    assert ok_zero.status_code == 200
+    body = ok_zero.json()
+    assert body["standard_materials_status"] == "Within the standard-materials purchase window"
+    assert body["standard_materials_value"] == "USD 0.00"
+    assert body["reliance_record"] is False
+    assert body["approval"] is False
+
+
+def test_ct07_ac6_within_flexibility_and_unapplied_pricing() -> None:
+    within = run_forecast_scenario(
+        _base_only(),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=2_000,
+        timing="outside_firm_period",
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert within.status == "Within stated flexibility"
+    assert within.standard_materials_value is None
+    assert within.standard_materials_status is None
+    assert within.standard_materials_note is not None
+    assert "does not exceed stated flexibility" in within.standard_materials_note.lower()
+
+    priced = run_forecast_scenario(
+        _with_amendment(UNAPPLIED_PRICE_AMENDMENT, "Amendment No. 5"),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+        standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert priced.forecast_revenue_removed is None
+    assert priced.finished_goods_value is None
+    assert priced.price_withheld_reason is not None
+    assert priced.standard_materials_status == "Within the standard-materials purchase window"
+    assert priced.standard_materials_value == "USD 3,000.00"
+
+
+def test_ct07_ac7_no_persistence_and_flags() -> None:
+    before_versions = get_repository().versions("ct07-no-store")
+    before_audit = get_repository().list_audit()
+    response = client.post(
+        "/v1/forecast-scenarios",
+        json={
+            "agreement_key": "ct07-no-store",
+            "product": "NW-100",
+            "forecast_units": 10000,
+            "proposed_reduction_units": 3000,
+            "timing": "outside_firm_period",
+            "unique_materials_actual_cost_usd": "4500.00",
+            "finished_goods_units": 400,
+            "standard_materials_actual_cost_usd": "3000.00",
+            "purchase_to_demand_days": 45,
+            "base": {"name": "Harborline MSA", "role": "base", "text": HARBORLINE_BASE},
+            "amendments": [
+                {
+                    "name": "Amendment No. 1",
+                    "role": "amendment",
+                    "text": HARBORLINE_AMENDMENT,
+                    "filename": "harborline_amendment_1.txt",
+                }
+            ],
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reliance_record"] is False
+    assert body["approval"] is False
+    assert body["standard_materials_value"] == "USD 3,000.00"
+    assert get_repository().versions("ct07-no-store") == before_versions
+    assert get_repository().list_audit() == before_audit
