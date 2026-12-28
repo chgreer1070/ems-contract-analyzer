@@ -10,7 +10,64 @@ const clauseFamilies = [
   "title_risk_of_loss","safety_stock","excess_obsolete_inventory","engineering_changes","quality_acceptance_audits",
   "delivery_incoterms_logistics","payment_terms","warranty","indemnity","liability_cap","termination","force_majeure",
   "regulatory_change","sustainability","other"
-];
+] as const;
+
+export type LegalDeskOwner = "Flex" | "Customer" | "Mutual" | "Third Party" | "TBD";
+
+export type LegalDeskDomain =
+  | "pricing"
+  | "ncnr"
+  | "excess_and_obsolete"
+  | "notice"
+  | "definition"
+  | "survival"
+  | "precedence"
+  | "liability"
+  | "indemnity"
+  | "warranty"
+  | "termination"
+  | "forecast"
+  | "consignment"
+  | "general";
+
+export type LegalDeskPriorityTag = "pricing" | "ncnr" | "e_and_o" | "notice_deadline";
+
+export type LegalDeskTermFields = {
+  obligation_id: string | null;
+  domain: LegalDeskDomain | null;
+  priority_tags: LegalDeskPriorityTag[];
+  owner_note: string | null;
+  deadline_text: string | null;
+  deadline_value: number | null;
+  deadline_unit: "hours" | "days" | "business_days" | "working_days" | "weeks" | "months" | "years" | "none" | null;
+  deadline_anchor: "signed_date" | "trigger_event" | "calendar_date" | "none" | null;
+  fixed_iso_date: string | null;
+  consequence: string | null;
+  operative: boolean | null;
+  quote_check_status: "verified_exact" | "verified_normalized" | "not_checked" | "failed" | null;
+};
+
+export type LegalDeskAgreementVersionFields = {
+  signed_date: string | null;
+};
+
+export const LEGAL_DESK_DOMAIN_TO_CLAUSE_FAMILY: Record<LegalDeskDomain, (typeof clauseFamilies)[number]> = {
+  pricing: "pricing_repricing",
+  ncnr: "long_lead_ncnr",
+  excess_and_obsolete: "excess_obsolete_inventory",
+  notice: "other",
+  definition: "other",
+  survival: "other",
+  precedence: "other",
+  liability: "other",
+  indemnity: "indemnity",
+  warranty: "warranty",
+  termination: "termination",
+  forecast: "forecasting_demand",
+  consignment: "consigned_inventory",
+  general: "other"
+};
+
 const termTypes = ["OBLIGATION","RIGHT","PROHIBITION","CONDITION","REMEDY","DEFINITION","ALLOCATION"];
 
 export type ExtractedTerm = {

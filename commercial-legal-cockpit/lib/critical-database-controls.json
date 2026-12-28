@@ -1,12 +1,25 @@
 {
   "version": 3,
   "postgresMajor": 17,
-  "schemaDefinitionSha256": "96632039d5279b748141afd265b6676bde9d7d691e2bc783c623bcc2ebf84ca3",
+  "schemaDefinitionSha256": "3bd2e415fc9024eba82b4e64bf2a657f263b008975d0188bc931cb17a2a1f633",
   "columns": [
     { "table": "agreement_versions", "name": "authoritative_economics_run_id", "type": "uuid", "nullable": true },
     { "table": "agreement_versions", "name": "authoritative_economics_selected_by", "type": "text", "nullable": true },
     { "table": "agreement_versions", "name": "authoritative_economics_selected_at", "type": "timestamp with time zone", "nullable": true },
     { "table": "agreement_versions", "name": "evidence_protocol_version", "type": "integer", "nullable": false },
+    { "table": "agreement_versions", "name": "signed_date", "type": "date", "nullable": true },
+    { "table": "contract_terms", "name": "obligation_id", "type": "text", "nullable": true },
+    { "table": "contract_terms", "name": "domain", "type": "text", "nullable": true },
+    { "table": "contract_terms", "name": "priority_tags", "type": "text[]", "nullable": false },
+    { "table": "contract_terms", "name": "owner_note", "type": "text", "nullable": true },
+    { "table": "contract_terms", "name": "deadline_text", "type": "text", "nullable": true },
+    { "table": "contract_terms", "name": "deadline_value", "type": "integer", "nullable": true },
+    { "table": "contract_terms", "name": "deadline_unit", "type": "text", "nullable": true },
+    { "table": "contract_terms", "name": "deadline_anchor", "type": "text", "nullable": true },
+    { "table": "contract_terms", "name": "fixed_iso_date", "type": "date", "nullable": true },
+    { "table": "contract_terms", "name": "consequence", "type": "text", "nullable": true },
+    { "table": "contract_terms", "name": "operative", "type": "boolean", "nullable": true },
+    { "table": "contract_terms", "name": "quote_check_status", "type": "text", "nullable": true },
     { "table": "decisions", "name": "disposition_note", "type": "text", "nullable": true },
     { "table": "decisions", "name": "economics_run_id", "type": "uuid", "nullable": true },
     { "table": "decisions", "name": "evidence_protocol_version", "type": "integer", "nullable": false },
@@ -187,7 +200,11 @@
     { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_matter_id_fkey", "type": "f", "validated": true },
     { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_reliance_record_check", "type": "c", "validated": true },
     { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_approval_check", "type": "c", "validated": true },
-    { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_snapshot_hash_check", "type": "c", "validated": true }
+    { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_snapshot_hash_check", "type": "c", "validated": true },
+    { "table": "contract_terms", "name": "contract_terms_v2_enums_check", "type": "c", "validated": true },
+    { "table": "contract_terms", "name": "contract_terms_v2_priority_tags_check", "type": "c", "validated": true },
+    { "table": "contract_terms", "name": "contract_terms_v2_deadline_check", "type": "c", "validated": true },
+    { "table": "contract_terms", "name": "contract_terms_v2_csv_row_check", "type": "c", "validated": true }
   ],
   "indexes": [
     { "table": "agreement_versions", "name": "uq_one_approved_agreement_version_per_matter", "unique": true },
@@ -214,6 +231,11 @@
     { "table": "term_dependencies", "name": "uq_counsel_dependency_active", "unique": true },
     { "table": "term_dependencies", "name": "uq_model_dependency_active_per_job", "unique": true },
     { "table": "matter_reading_snapshots", "name": "matter_reading_snapshots_pkey", "unique": true },
-    { "table": "matter_reading_snapshots", "name": "idx_matter_reading_snapshots_matter_created", "unique": false }
+    { "table": "matter_reading_snapshots", "name": "idx_matter_reading_snapshots_matter_created", "unique": false },
+    { "table": "contract_terms", "name": "idx_contract_terms_priority_tags", "unique": false },
+    { "table": "contract_terms", "name": "idx_contract_terms_fixed_iso_date", "unique": false },
+    { "table": "contract_terms", "name": "idx_contract_terms_deadline_anchor", "unique": false },
+    { "table": "contract_terms", "name": "idx_contract_terms_domain", "unique": false },
+    { "table": "contract_terms", "name": "uq_contract_terms_run_obligation_id", "unique": true }
   ]
 }

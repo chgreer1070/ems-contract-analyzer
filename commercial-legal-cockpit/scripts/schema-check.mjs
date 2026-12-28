@@ -78,6 +78,14 @@ const controls = [
   ,[/enforce_matter_reading_snapshots_append_only/i,"matter reading snapshots allow parent-matter cascade only"]
   ,[/prevent_matter_reading_snapshots_truncate/i,"matter reading snapshots truncate guard"]
   ,[/create table(?: if not exists)?\s+(?:public\.)?matter_reading_snapshots[\s\S]*?reliance_record\s+boolean\s+not null\s+default\s+false\s+check\s*\(\s*reliance_record\s*=\s*false\s*\)/i,"matter reading snapshots cannot be reliance records"]
+  ,[/add column if not exists signed_date date/i,"agreement version signed_date for Legal Desk CSV v2"]
+  ,[/add column if not exists obligation_id text/i,"contract term obligation_id for Legal Desk CSV v2"]
+  ,[/contract_terms_v2_enums_check/i,"Legal Desk CSV v2 enum checks"]
+  ,[/contract_terms_v2_priority_tags_check/i,"Legal Desk CSV v2 priority tag checks"]
+  ,[/contract_terms_v2_deadline_check/i,"Legal Desk CSV v2 deadline consistency checks"]
+  ,[/contract_terms_v2_csv_row_check/i,"Legal Desk CSV v2 complete-row checks"]
+  ,[/idx_contract_terms_priority_tags/i,"Legal Desk CSV v2 priority tag index"]
+  ,[/uq_contract_terms_run_obligation_id/i,"Legal Desk CSV v2 obligation uniqueness per analysis run"]
 ].filter(([pattern]) => !pattern.test(sql)).map(([,label]) => label);
 if (missing.length || controls.length) {
   console.error("Schema check failed", { missingTables:missing, missingControls:controls });
