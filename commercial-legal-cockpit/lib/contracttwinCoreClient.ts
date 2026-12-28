@@ -288,6 +288,74 @@ export async function runPriceScenario(
   return readJsonBody<ContractTwinPriceScenarioResult>(response);
 }
 
+export type ContractTwinForecastScenarioRequest = ContractTwinAgreementRequest & {
+  product: string;
+  forecast_units: string | number;
+  proposed_reduction_units: string | number;
+  timing: "outside_firm_period" | "inside_firm_period";
+  unique_materials_actual_cost_usd?: string | number | null;
+  finished_goods_units?: number | null;
+};
+
+export type ContractTwinForecastScenarioResult = {
+  determination: "supported" | "cannot_be_determined";
+  status: "Within stated flexibility" | "Exceeds stated flexibility" | null;
+  reason: string | null;
+  product: string;
+  forecast_units: string;
+  proposed_reduction_units: string;
+  timing: "outside_firm_period" | "inside_firm_period";
+  firm_period_days: number | null;
+  flexibility_percent: string | null;
+  allowed_reduction_units: string | null;
+  reduction_within_flexibility: string | null;
+  reduction_beyond_flexibility: string | null;
+  remaining_forecast_units: string | null;
+  contract_unit_price: string | null;
+  forecast_revenue_removed: string | null;
+  revenue_beyond_flexibility: string | null;
+  unique_materials_value: string | null;
+  finished_goods_value: string | null;
+  combined_eo_value: string | null;
+  eo_trigger_met: boolean | null;
+  eo_trigger_note: string | null;
+  standard_materials_note: string | null;
+  price_withheld_reason: string | null;
+  eo_withheld_reason: string | null;
+  flexibility_citation: ContractTwinCitation | null;
+  firm_period_citation: ContractTwinCitation | null;
+  ncnr_purchase_citation: ContractTwinCitation | null;
+  price_citation: ContractTwinCitation | null;
+  eo_citation: ContractTwinCitation | null;
+  standard_materials_citation: ContractTwinCitation | null;
+  assumption_label: string;
+  scenario_note: string;
+  notice_pointer: string;
+  reliance_record: false;
+  approval: false;
+};
+
+export async function runForecastScenario(
+  serviceUrl: string,
+  body: ContractTwinForecastScenarioRequest,
+  options: { apiKey: string; fetchImpl?: typeof fetch },
+): Promise<ContractTwinForecastScenarioResult> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const response = await fetchImpl(contractTwinServiceUrl(serviceUrl, "/v1/forecast-scenarios"), {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+      "x-api-key": options.apiKey,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new ContractTwinRequestError(await readServiceError(response), response.status);
+  }
+  return readJsonBody<ContractTwinForecastScenarioResult>(response);
+}
+
 export async function markAgreementLookedAt(
   serviceUrl: string,
   analysisId: string,

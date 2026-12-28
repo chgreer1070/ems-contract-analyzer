@@ -17,6 +17,15 @@ export function parsePriceScenarioInputs(body: unknown): {
   proposedIncreasePercent: string;
   quantity: number | null;
 };
+/** Product, forecast, reduction, timing, and optional inventory. Cockpit does no money or unit math. */
+export function parseForecastScenarioInputs(body: unknown): {
+  product: string;
+  forecastUnits: number;
+  proposedReductionUnits: number;
+  timing: "outside_firm_period" | "inside_firm_period";
+  uniqueMaterialsActualCostUsd: string | null;
+  finishedGoodsUnits: number | null;
+};
 
 export type MatterReadingDocument = {
   id: string;

@@ -10,6 +10,8 @@ try {
  const reading = { disclaimer: 'Reading A only', notes: [], warnings: [], operativeStatusUncertain: false, facts: [{id:'a',kind:'fact',operative:true,statement:'The unit price for product NW-100 is USD 12.40 per unit.',attributes:{sku:'NW-100',unit_price:'12.40',currency:'USD',per_unit:true},citations:[{quote:'2.1 Unit Prices. The unit price for product NW-100 is USD 12.40 per unit.',originalFilename:'A.txt',sourceDocumentId:'doc-A',section:'2.1'}]}], impacts:[], calendar:[], deadlines:[] };
  let finishPriceScenario;
  const pendingPrice = new Promise(resolve => { finishPriceScenario = resolve; });
+ let finishForecastScenario;
+ const pendingForecast = new Promise(resolve => { finishForecastScenario = resolve; });
  await page.route('http://reading.test/**', async route => {
   const url = route.request().url();
   if (url.endsWith('/documents')) return route.fulfill({ json: { documents: [{ id: url.includes('/A/') ? 'doc-A' : 'doc-B', filename: url.includes('/A/') ? 'A.txt' : 'B.txt', document_type: 'MSA', extraction_method: 'PLAIN_TEXT', extraction_status: 'EXTRACTED', integrity_status: 'SERVER_VERIFIED', security_scan_status: 'CLEAN', deletion_status: 'ACTIVE', source_status: 'EXECUTED' }] } });
@@ -42,6 +44,52 @@ try {
           assumptionLabel: 'Assumption — "Your inputs, not from the contract"',
           scenarioNote: 'One annual adjustment, treating the cited contract price as the prior unit price. Revenue only, not margin. Not a price change, a notice, or an approval.',
           noticePointer: 'Price-notice dates stay on the existing notice calendar. This scenario does not recalculate notice dates.',
+        },
+      },
+    });
+  }
+  if (url.endsWith('/reading/forecast-scenario')) {
+    await pendingForecast;
+    return route.fulfill({
+      json: {
+        ok: true,
+        relianceRecord: false,
+        approval: false,
+        notes: [],
+        scenario: {
+          determination: 'supported',
+          status: 'Within stated flexibility',
+          reason: null,
+          product: 'NW-100',
+          forecastUnits: '10000',
+          proposedReductionUnits: '1500',
+          timing: 'outside_firm_period',
+          firmPeriodDays: 90,
+          flexibilityPercent: '20',
+          allowedReductionUnits: '2000',
+          reductionWithinFlexibility: '1500',
+          reductionBeyondFlexibility: '0',
+          remainingForecastUnits: '8500',
+          contractUnitPrice: 'USD 12.40',
+          forecastRevenueRemoved: 'USD 18,600.00',
+          revenueBeyondFlexibility: 'USD 0.00',
+          uniqueMaterialsValue: null,
+          finishedGoodsValue: null,
+          combinedEoValue: null,
+          eoTriggerMet: false,
+          eoTriggerNote: 'The cited E&O trigger is not met by this reduction.',
+          standardMaterialsNote: 'Standard materials: not calculated',
+          priceWithheldReason: null,
+          eoWithheldReason: null,
+          flexibilityCitation: { quote: '3.3 Flexibility.', originalFilename: 'B.txt', section: '3.3', sourceDocumentId: 'doc-B' },
+          firmPeriodCitation: { quote: '1.2 Firm Period.', originalFilename: 'B.txt', section: '1.2', sourceDocumentId: 'doc-B' },
+          ncnrPurchaseCitation: null,
+          priceCitation: { quote: '2.1 Unit Prices.', originalFilename: 'B.txt', section: '2.1', sourceDocumentId: 'doc-B' },
+          eoCitation: null,
+          standardMaterialsCitation: { quote: '4.2 Standard Materials.', originalFilename: 'B.txt', section: '4.2', sourceDocumentId: 'doc-B' },
+          assumptionLabel: 'Assumption — "Your inputs, not from the contract"',
+          scenarioNote: 'One reduction to the forecast outside the Firm Period. Forecast revenue removed and E&O inventory value are separate figures. Not a claim, a notice, or an approval.',
+          noticePointer: 'E&O notice dates stay on the existing notice calendar. This scenario does not recalculate notice dates.',
         },
       },
     });
@@ -127,4 +175,21 @@ try {
  assert.match(await page.getByTestId('price-scenario-submit').innerText(), /Check this increase/);
  assert.equal(await page.getByTestId('reading-base').isDisabled(), false, 'Document selectors must not stay locked after an invalidated price scenario');
  console.log('PASS price scenario clears on input change and ignores late responses');
+
+ // CT-05: forecast scenario clears when inputs change; a late response cannot restore it.
+ await page.getByTestId('matter-reading-forecast-scenario').waitFor();
+ await page.getByTestId('forecast-scenario-product').selectOption('NW-100');
+ await page.getByTestId('forecast-scenario-forecast').fill('10000');
+ await page.getByTestId('forecast-scenario-reduction').fill('1500');
+ await page.getByTestId('forecast-scenario-timing').selectOption('outside_firm_period');
+ await page.getByTestId('forecast-scenario-submit').click();
+ await page.getByTestId('forecast-scenario-reduction').fill('2000');
+ finishForecastScenario();
+ await page.waitForResponse(response => response.url().endsWith('/reading/forecast-scenario'));
+ await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+ assert.equal(await page.getByTestId('forecast-scenario-result').count(), 0, 'Changing an input must clear a pending forecast scenario result');
+ assert.equal(await page.getByTestId('forecast-scenario-submit').isDisabled(), false, 'Invalidating a pending forecast scenario must release the Checking state');
+ assert.match(await page.getByTestId('forecast-scenario-submit').innerText(), /Check this reduction/);
+ assert.equal(await page.getByTestId('reading-base').isDisabled(), false, 'Document selectors must not stay locked after an invalidated forecast scenario');
+ console.log('PASS forecast scenario clears on input change and ignores late responses');
 } finally { await browser.close(); }
