@@ -169,9 +169,9 @@ _EO_OR_LIABILITY_CHANGE = re.compile(
     re.IGNORECASE,
 )
 _STANDARD_MATERIALS_CHANGE = re.compile(
-    r"\b(?:section\s+4\.2|standard\s+materials?|commodity\s+materials?|"
-    r"(?:standard|commodity)\s+materials?\s+purchase\s+window|"
-    r"purchase\s+window\b[^\n]{0,80}\b(?:standard|commodity)\s+materials?)\b",
+    r"\b(?:section\s+4\.2|standard[\s-]+materials?|commodity[\s-]+materials?|"
+    r"(?:standard|commodity)[\s-]+materials?\s+purchase\s+window|"
+    r"purchase\s+window\b(?:[^\n]|\n(?!\n)){0,80}\b(?:standard|commodity)[\s-]+materials?)\b",
     re.IGNORECASE,
 )
 _FORECAST_SCHEDULE_LINE = re.compile(

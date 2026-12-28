@@ -91,16 +91,20 @@ _SECTION_REPLACEMENT_MENTION = re.compile(
 # Also catch standard/commodity-materials purchase-window or liability edits that never
 # name a section number — otherwise they are silently ignored and later readings can
 # keep pricing against the unamended window.
+# Soft wrap inside a sentence (one newline), not a blank-line paragraph break.
+_SOFT_WRAP = r"(?:[^\n]|\n(?!\n))"
 _UNREAD_CHANGE = re.compile(
     r"Section\s+\d+(?:\.\d+)*\b[^\n]{0,120}?\b(?:is|are)\s+(?:hereby\s+)?(?:amended|deleted|replaced|restated|struck)\b"
     r"|\bsubstitut(?:e|ed|es|ing)\b"
-    r"|\b(?:standard|commodity)\s+materials?\b[^\n]{0,200}?"
-    r"(?:purchase\s+)?window\b[^\n]{0,160}?"
+    # Wrapped amendment lines and hyphenated "standard-materials" / "commodity-materials"
+    # must still surface as unread; soft-wrap gaps stay inside one sentence/paragraph.
+    rf"|\b(?:standard|commodity)[\s-]+materials?\b{_SOFT_WRAP}{{0,200}}?"
+    rf"(?:purchase\s+)?window\b{_SOFT_WRAP}{{0,160}}?"
     r"\b(?:reduc(?:e|ed|es|ing)|amend(?:ed|s|ing)|chang(?:e|ed|es|ing)|replac(?:e|ed|es|ing)|set\s+to|shortened)\b"
-    r"|\b(?:purchase\s+)?window\b[^\n]{0,120}?\b(?:standard|commodity)\s+materials?\b[^\n]{0,160}?"
+    rf"|\b(?:purchase\s+)?window\b{_SOFT_WRAP}{{0,120}}?\b(?:standard|commodity)[\s-]+materials?\b{_SOFT_WRAP}{{0,160}}?"
     r"\b(?:reduc(?:e|ed|es|ing)|amend(?:ed|s|ing)|chang(?:e|ed|es|ing)|replac(?:e|ed|es|ing)|set\s+to|shortened)\b"
-    r"|\b(?:standard|commodity)\s+materials?\b[^\n]{0,200}?"
-    r"\b(?:excess\s+and\s+obsolete|e\s*&\s*o|liabilit(?:y|ies))\b[^\n]{0,160}?"
+    rf"|\b(?:standard|commodity)[\s-]+materials?\b{_SOFT_WRAP}{{0,200}}?"
+    rf"\b(?:excess\s+and\s+obsolete|e\s*&\s*o|liabilit(?:y|ies))\b{_SOFT_WRAP}{{0,160}}?"
     r"\b(?:amend(?:ed|s|ing)|chang(?:e|ed|es|ing)|replac(?:e|ed|es|ing)|waiv(?:e|ed|es|ing)|exclud(?:e|ed|es|ing)|reduc(?:e|ed|es|ing))\b",
     re.IGNORECASE,
 )

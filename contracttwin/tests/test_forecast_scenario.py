@@ -2178,6 +2178,53 @@ def test_ct07_unapplied_sm_window_amendment_without_section_number_withholds() -
     assert "was not applied" in result.standard_materials_withheld_reason.lower()
 
 
+def test_ct07_unapplied_sm_window_amendment_wrapped_across_newline_withholds() -> None:
+    # Wrapped unsectioned window change must still warn and withhold at 45 days.
+    amendment = (
+        'This Amendment No. 4 is entered into as of May 15, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. The standard materials purchase window\n"
+        "is reduced to thirty (30) days.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    request = _with_amendment(amendment, "Amendment No. 4")
+    analysis = analyze(request)
+    assert any(
+        "was not applied" in warning.lower() and "Amendment No. 4" in warning
+        for warning in analysis.warnings
+    ), analysis.warnings
+    result = _run_ct07_outside_flex(request)
+    assert result.combined_eo_value == "USD 9,460.00"
+    assert result.standard_materials_value is None
+    assert result.standard_materials_status is None
+    assert result.standard_materials_window_days is None
+    assert result.standard_materials_withheld_reason is not None
+    assert "was not applied" in result.standard_materials_withheld_reason.lower()
+
+
+def test_ct07_unapplied_hyphenated_sm_window_amendment_withholds() -> None:
+    # Hyphenated "standard-materials" without a section cite must still warn and withhold.
+    amendment = (
+        'This Amendment No. 4 is entered into as of May 15, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        "A. The standard-materials purchase window is reduced to thirty (30) days.\n\n"
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    request = _with_amendment(amendment, "Amendment No. 4")
+    analysis = analyze(request)
+    assert any(
+        "was not applied" in warning.lower() and "Amendment No. 4" in warning
+        for warning in analysis.warnings
+    ), analysis.warnings
+    result = _run_ct07_outside_flex(request)
+    assert result.combined_eo_value == "USD 9,460.00"
+    assert result.standard_materials_value is None
+    assert result.standard_materials_status is None
+    assert result.standard_materials_window_days is None
+    assert result.standard_materials_withheld_reason is not None
+    assert "was not applied" in result.standard_materials_withheld_reason.lower()
+
+
 def test_ct07_bool_standard_materials_inputs_are_rejected() -> None:
     request = _base_only()
     for bad in (
