@@ -115,12 +115,27 @@ _FLEXIBILITY_SECTION_CITE = re.compile(
     r"\b(?:flexibility|forecast[\s-]*reduction)\b",
     re.IGNORECASE,
 )
+# Fail-closed: any conditional / prerequisite connective on the operative grant
+# withholds determination. Scope/period qualifiers (outside the Firm Period,
+# for product X) are not matched by these patterns.
 _CONDITIONAL_FLEX = re.compile(
-    r"\bunless\b|\bprovided\s+that\b|\bexcept\s+(?:when|if|that|as)\b|"
-    r"\bsubject\s+to\s+(?:the\s+)?(?:manufacturer|customer|buyer|purchaser)\b|"
-    r"\bsubject\s+to\s+(?:prior\s+)?(?:written\s+)?(?:approval|consent|mutual\s+agreement)\b|"
-    r"\bupon\s+(?:prior\s+)?written\s+approval\b|"
-    r"\bonly\s+with\s+(?:prior\s+)?written\s+consent\b|"
+    r"\bonly\s+if\b|"
+    r"\bif\s+and\s+only\s+if\b|"
+    r"\bprovided(?:\s*,?\s*however)?(?:\s+that)?\b|"
+    r"\bsubject\s+to\b|"
+    r"\bconditioned\s+(?:on|upon)\b|"
+    r"\bcontingent\s+(?:on|upon)\b|"
+    r"\bso\s+long\s+as\b|"
+    r"\bas\s+long\s+as\b|"
+    r"\bunless\b|"
+    r"\bexcept\s+(?:when|if|that|as)\b|"
+    r"\bprior\s+(?:written\s+)?(?:notice|consent|approval)\b|"
+    r"\bwritten\s+(?:notice|consent|approval)\b|"
+    r"\bupon\s+(?:prior\s+)?(?:written\s+)?(?:notice|consent|approval)\b|"
+    r"\bat\s+least\b[^\n.]{0,40}?\bdays['’]?\s+(?:prior\s+)?(?:written\s+)?notice\b|"
+    r"\brequires?\b|"
+    r"\bmutual\s+agreement\b|"
+    r"\bonly\s+with\b|"
     r"\bif\s+(?:the\s+)?(?:manufacturer|customer)\s+agrees\b|"
     r"\bwith\s+(?:the\s+)?(?:manufacturer|customer|buyer)\s+consent\b|"
     r"\bmanufacturer\s+agrees\s+otherwise\b|\bcustomer\s+agrees\s+otherwise\b",
@@ -172,15 +187,8 @@ _EO_WITHIN_FLEXIBILITY = re.compile(
     r"\bwithin\s+the\s+(?:stated\s+)?flexibility\b",
     re.IGNORECASE,
 )
-_CONDITIONAL_EO = re.compile(
-    r"\bunless\b|\bprovided\s+that\b|\bexcept\s+(?:when|if|that|as)\b|"
-    r"\bsubject\s+to\b|"
-    r"\bprior\s+written\s+approval\b|\bwritten\s+approval\b|"
-    r"\bif\s+(?:the\s+)?(?:manufacturer|customer)\s+agrees\b|"
-    r"\bwith\s+(?:the\s+)?(?:manufacturer|customer|buyer)\s+consent\b|"
-    r"\b(?:manufacturer|customer|buyer)\s+consent\b",
-    re.IGNORECASE,
-)
+# Same fail-closed conditional / prerequisite guard as flexibility.
+_CONDITIONAL_EO = _CONDITIONAL_FLEX
 # Customer-side exposure only. Manufacturer/Supplier/Seller/Flex liability is not
 # treated as support for the customer forecast-reduction E&O scenario.
 _EO_LIABILITY_VERB = (
@@ -361,7 +369,11 @@ def evaluate_forecast_scenario(
     if flex_fact is None:
         return base.model_copy(update={"reason": flex_reason})
 
-    firm_fact, firm_days, firm_reason = _eligible_firm_period(analysis.facts)
+    firm_fact, firm_days, firm_reason = _eligible_firm_period(
+        analysis.facts,
+        analysis=analysis,
+        document_texts=texts,
+    )
     if firm_fact is None:
         return base.model_copy(update={"reason": firm_reason})
 
@@ -384,7 +396,12 @@ def evaluate_forecast_scenario(
         return base.model_copy(update={"reason": flex_reason})
     flex_citation = _scenario_citation(flex_fact)
 
-    firm_fact, firm_days, firm_reason = _eligible_firm_period(analysis.facts, sku=sku)
+    firm_fact, firm_days, firm_reason = _eligible_firm_period(
+        analysis.facts,
+        sku=sku,
+        analysis=analysis,
+        document_texts=texts,
+    )
     if firm_fact is None:
         return base.model_copy(update={"reason": firm_reason})
     firm_citation = _scenario_citation(firm_fact)
@@ -613,14 +630,55 @@ def _prefer_firm_period(facts: list[Fact]) -> Fact:
     )[0]
 
 
-def _firm_period_named_products(fact: Fact) -> set[str]:
-    quote = _primary_quote(fact) or fact.statement
+def _firm_period_evaluation_text(
+    fact: Fact,
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+    texts_by_id: dict[str, str],
+) -> str:
+    """Text used to decide Firm Period product scope.
+
+    Prefer the conformed operative section body so a word-substituted day count
+    keeps the product scope from the underlying clause, not the amendment
+    instruction. Citations on the fact remain unchanged for response provenance.
+    """
+
+    if fact.section:
+        for section in analysis.operative_sections:
+            if not section.operative or section.section != fact.section:
+                continue
+            wrapped = _conformed_section_evaluation_text(
+                section,
+                analysis,
+                document_texts,
+                texts_by_id,
+            )
+            if wrapped:
+                return wrapped
+    return _primary_quote(fact) or fact.statement
+
+
+def _firm_period_named_products(
+    fact: Fact,
+    *,
+    analysis: AgreementAnalysis | None = None,
+    document_texts: list[str] | None = None,
+    texts_by_id: dict[str, str] | None = None,
+) -> set[str]:
+    if analysis is not None and document_texts is not None:
+        by_id = texts_by_id or _document_texts_by_id(analysis, document_texts)
+        quote = _firm_period_evaluation_text(fact, analysis, document_texts, by_id)
+    else:
+        quote = _primary_quote(fact) or fact.statement
     return {match.group(1) for match in _NAMED_PRODUCT.finditer(quote)}
 
 
 def _eligible_firm_period(
     facts: list[Fact],
     sku: str | None = None,
+    *,
+    analysis: AgreementAnalysis | None = None,
+    document_texts: list[str] | None = None,
 ) -> tuple[Fact | None, int | None, str]:
     candidates = [
         fact
@@ -634,10 +692,21 @@ def _eligible_firm_period(
             "No operative Firm Period was found, so the reduction cannot be determined.",
         )
 
+    texts_by_id = (
+        _document_texts_by_id(analysis, document_texts)
+        if analysis is not None and document_texts is not None
+        else None
+    )
+
     applicable: list[Fact] = []
     scoped_away = False
     for fact in candidates:
-        named = _firm_period_named_products(fact)
+        named = _firm_period_named_products(
+            fact,
+            analysis=analysis,
+            document_texts=document_texts,
+            texts_by_id=texts_by_id,
+        )
         if sku is not None and named and sku not in named:
             scoped_away = True
             continue
@@ -646,7 +715,16 @@ def _eligible_firm_period(
     if sku is None:
         # Existence check: agreement-wide Firm Periods must agree. Product-scoped
         # disagreements wait for the product-aware pass (same pattern as flexibility).
-        unscoped = [fact for fact in applicable if not _firm_period_named_products(fact)]
+        unscoped = [
+            fact
+            for fact in applicable
+            if not _firm_period_named_products(
+                fact,
+                analysis=analysis,
+                document_texts=document_texts,
+                texts_by_id=texts_by_id,
+            )
+        ]
         if unscoped:
             values = {int(fact.attributes["ncnr_days"]) for fact in unscoped}
             if len(values) != 1:

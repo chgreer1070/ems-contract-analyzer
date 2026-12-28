@@ -1145,3 +1145,111 @@ def test_ct05_unrelated_percent_on_unit_flexibility_line_cannot_be_determined() 
     assert result.combined_eo_value is None
     assert result.eo_trigger_met is None
     assert "not bound to the customer's forecast-reduction grant" in (result.reason or "")
+
+
+def test_ct05_only_if_prior_written_notice_flexibility_cannot_be_determined() -> None:
+    conditional = HARBORLINE_BASE.replace(
+        "without creating NCNR liability.",
+        "without creating NCNR liability only if Customer has given prior written notice.",
+    )
+    result = run_forecast_scenario(
+        _base_only(conditional),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.forecast_revenue_removed is None
+    assert result.combined_eo_value is None
+    assert result.eo_trigger_met is None
+    assert "conditional" in (result.reason or "").lower()
+
+
+def test_ct05_provided_that_prior_written_notice_flexibility_cannot_be_determined() -> None:
+    conditional = HARBORLINE_BASE.replace(
+        "without creating NCNR liability.",
+        "without creating NCNR liability, provided that Customer gives 30 days' prior written notice.",
+    )
+    result = run_forecast_scenario(
+        _base_only(conditional),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.combined_eo_value is None
+    assert "conditional" in (result.reason or "").lower()
+
+
+def test_ct05_unless_manufacturer_objects_flexibility_cannot_be_determined() -> None:
+    conditional = HARBORLINE_BASE.replace(
+        "without creating NCNR liability.",
+        "without creating NCNR liability unless Manufacturer objects.",
+    )
+    result = run_forecast_scenario(
+        _base_only(conditional),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=3_000,
+        timing="outside_firm_period",
+        unique_materials_actual_cost_usd="4500.00",
+        finished_goods_units=400,
+    )
+    assert result.determination == "cannot_be_determined"
+    assert result.status is None
+    assert result.allowed_reduction_units is None
+    assert result.combined_eo_value is None
+    assert "conditional" in (result.reason or "").lower()
+
+
+def test_ct05_word_substituted_firm_period_keeps_product_scope() -> None:
+    # Both SKUs start at 90 days; an applied §3.4 word substitution changes only NW-200
+    # to 120. The amendment instruction names no product, so scope must come from the
+    # conformed operative clause — otherwise NW-100 falsely disagrees with 120 days.
+    dual_firm = HARBORLINE_BASE.replace(
+        "3.1 Firm Period. The first ninety (90) days of each rolling forecast are non-cancellable and "
+        "non-returnable (NCNR).",
+        "3.1 Firm Period. For product NW-100, the first ninety (90) days of each rolling forecast are "
+        "non-cancellable and non-returnable (NCNR).\n\n"
+        "3.4 Firm Period NW-200. For product NW-200, the first ninety (90) days of each rolling "
+        "forecast are non-cancellable and non-returnable (NCNR).",
+    ).replace(
+        '"Firm Period" means the first ninety (90) days of the then-current rolling forecast.',
+        '"Firm Period" means, for product NW-100, the first ninety (90) days of the then-current '
+        "rolling forecast.",
+    )
+    amendment = (
+        'This Amendment No. 20 is entered into as of April 1, 2025 (the "Amendment Effective Date"), '
+        "by and between Northwind Devices, Inc. and Harborline Manufacturing, LLC.\n\n"
+        'A. Section 3.4 of the Agreement is amended by substituting "one hundred twenty (120)" '
+        'for "ninety (90)".\n\n'
+        "E. Except as amended above, the Agreement remains in full force.\n"
+    )
+    result = run_forecast_scenario(
+        AnalysisRequest(
+            base_name="Harborline MSA",
+            base_text=dual_firm,
+            base_filename="harborline_msa.txt",
+            amendments=[("Amendment No. 20", amendment, None)],
+            amendment_filenames=["synthetic_amendment.txt"],
+        ),
+        product="NW-100",
+        forecast_units=10_000,
+        proposed_reduction_units=1_500,
+        timing="outside_firm_period",
+    )
+    assert result.determination == "supported"
+    assert result.status == "Within stated flexibility"
+    assert result.firm_period_days == 90
+    assert result.allowed_reduction_units == "2000"
+    assert result.reason is None
