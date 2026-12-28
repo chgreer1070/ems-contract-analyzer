@@ -39,6 +39,10 @@ DomainName = Literal[
     "consignment",
     "general",
 ]
+OwnerName = Literal["Flex", "Customer", "Mutual", "Third Party", "TBD"]
+DeadlineUnit = Literal["hours", "days", "business_days", "working_days", "weeks", "months", "years", "none"]
+DeadlineAnchor = Literal["signed_date", "trigger_event", "calendar_date", "none"]
+QuoteCheckStatus = Literal["verified_exact", "verified_normalized", "not_checked", "failed"]
 ImpactArea = Literal["margin", "cash", "working_capital", "inventory"]
 Determination = Literal["supported", "cannot_be_determined"]
 DocumentRole = Literal["base", "amendment"]
@@ -94,6 +98,33 @@ class AgreementInput(BaseModel):
     # Optional user-supplied quarter-end (YYYY-MM-DD). Never written into document text.
     # Used only when the operative quarterly E&O notice rule has no text anchor_date.
     typed_quarter_end: str | None = Field(default=None, max_length=10)
+
+
+class ObligationsCsvRow(BaseModel):
+    """One validated obligations-CSV v2 row. Not a legal conclusion."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    agreement_key: str = Field(min_length=1, max_length=200)
+    agreement_name: str = Field(min_length=1, max_length=200)
+    signed_date: str | None = None
+    id: str = Field(min_length=1)
+    clause: str = Field(min_length=1)
+    domain: DomainName
+    priority_tags: str | None = None
+    obligation: str = Field(min_length=1)
+    owner: OwnerName
+    owner_note: str | None = None
+    trigger: str = Field(min_length=1)
+    deadline_text: str = Field(min_length=1)
+    deadline_value: int | None = None
+    deadline_unit: DeadlineUnit
+    deadline_anchor: DeadlineAnchor
+    fixed_iso_date: str | None = None
+    consequence: str | None = None
+    operative: bool
+    verbatim_quote: str = Field(min_length=1)
+    quote_check_status: QuoteCheckStatus
 
 
 class DocumentRecord(BaseModel):
