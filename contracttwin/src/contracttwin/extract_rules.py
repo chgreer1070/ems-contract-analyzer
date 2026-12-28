@@ -478,7 +478,8 @@ def _days(line: str, version: SectionVersion, warnings: list[str]) -> list[Candi
                 attributes["notice_party"] = party[1].casefold()
         if key == "notice_days":
             attributes.update(period_anchor(line, match))
-        if key == "notice_days_before_anniversary" and not historical:
+        if key in ("notice_days_before_anniversary", "notice_days_after_anniversary",
+                   "notice_days_unresolved_anniversary") and not historical:
             # A version can inherit an unchanged line from a different document.
             # Its lifetime belongs to the section, not to the first citation.
             attributes["notice_version"] = version.document_id
@@ -674,6 +675,10 @@ def _date_fact(line: str, document_id: str, document_name: str, role: str, secti
 
 def _day_key(line: str, unit: str, start: int, end: int) -> tuple[str, str | None]:
     window = line[max(0, start - 80) : min(len(line), end + 80)].lower()
+    left = _NOTICE_BOUNDARY.split(line[:end])[-1]
+    right = _NOTICE_BOUNDARY.split(line[end:], maxsplit=1)[0]
+    if "notice" in left.lower() and "anniversary" in right.lower():
+        window = (left + right).lower()
     if unit == "business days" and "notice" in window:
         return "notice", "notice_business_days"
     if unit == "days" and ("invoice" in window or re.search(r"\bnet\b", window)):
@@ -686,6 +691,9 @@ def _day_key(line: str, unit: str, start: int, end: int) -> tuple[str, str | Non
             line[end:], re.I,
         )
         if not direction:
+            return "notice", "notice_days_unresolved_anniversary"
+        tail = _NOTICE_BOUNDARY.split(line[end + direction.end():], maxsplit=1)[0]
+        if re.match(r"\s*,?\s*(?:or|whichever|unless|except)\b", tail, re.I):
             return "notice", "notice_days_unresolved_anniversary"
         if direction[1].lower() in ("after", "following"):
             return "notice", "notice_days_after_anniversary"

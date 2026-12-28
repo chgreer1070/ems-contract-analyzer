@@ -64,4 +64,16 @@ try {
  assert.match(undatedText, /no calendar date can be determined/);
  assert.equal(await calendarEntries.nth(1).locator('time').count(), 0, 'An undated entry shows no date');
  console.log('PASS notice calendar shows ISO dates, undated reasons and citations');
+ const recurring = {id:'q1', domain:'excess_and_obsolete', kind:'fact', operative:true, date:null,
+   description:'Quarterly notice', basis:'The clause does not list every quarter-end.', citations:[], depends_on:[]};
+ let eligible = true;
+ await page.route('**/reading/deadlines', route => route.fulfill({json:{ok:true,notes:[],warnings:[],
+   disclaimer:'Synthetic',deadlines:[{...recurring,typed_quarter_end_eligible:eligible},
+   {...recurring,id:'q2',date:'2026-06-26',kind:'inference'}]}}));
+ await page.getByTestId('read-deadlines').click();
+ await page.getByTestId('typed-quarter-end-input').waitFor({timeout:4000});
+ eligible = false;
+ await page.getByTestId('read-deadlines').click();
+ await page.getByTestId('typed-quarter-end-input').waitFor({state:'detached',timeout:4000});
+ console.log('PASS per-rule quarter input with a separate dated obligation');
 } finally { await browser.close(); }

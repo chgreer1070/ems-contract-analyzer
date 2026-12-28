@@ -41,3 +41,7 @@ The stored inputs contain reconciled values for the existing formula plus invent
 Existing runs are not rewritten. The waterfall checks available inputs against stored totals and coverage, even without a ledger. Contradictions suppress the amounts. Unreconciled positive totals carry an unverified warning. Where only a legacy residual is available, the dispute comparison allows for floating-point noise capped at USD 0.0001. Reconcile recovery history across runs against the source records before approval.
 
 When changing formulas or loop shapes, review the model and its connection to the code in the same PR. Do not remove a failing obligation to make the check pass.
+
+### Annual amendment checks
+
+The formal job also runs synthetic reader and projection checks. The 390 single-edit and 156 two-edit examples test both directions, effective-day boundaries and undated holds with both sources. They are finite tests. The SMT proofs cover the separate modeled obligations described above.

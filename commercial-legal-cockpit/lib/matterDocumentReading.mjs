@@ -276,6 +276,9 @@ export function projectReadingDeadlines(analysis, documents) {
       date: entry.date,
       operative: entry.operative,
       basis: entry.basis,
+      ...(typeof entry.typed_quarter_end_eligible === "boolean"
+        ? { typed_quarter_end_eligible: entry.typed_quarter_end_eligible }
+        : {}),
       depends_on: dependsOn,
       citations: projectReadingCitations(entry.citations, documents),
     });

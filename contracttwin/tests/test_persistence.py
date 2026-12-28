@@ -48,7 +48,7 @@ def test_versions_survive_reopening_the_database(tmp_path, monkeypatch) -> None:
 def test_engine_version_changes_the_stored_identity(monkeypatch) -> None:
     request = AnalysisRequest(base_name="Base", base_text=BASE, amendments=[])
     current = analyze(request).analysis_id
-    for earlier in ("contracttwin-core-0.2.0", "contracttwin-core-0.2.1"):
+    for earlier in ("contracttwin-core-0.2.0", "contracttwin-core-0.2.1", "contracttwin-core-0.2.2", "contracttwin-core-0.2.3", "contracttwin-core-0.2.4", "contracttwin-core-0.2.5"):
         monkeypatch.setattr(pipeline, "ENGINE_VERSION", earlier)
         assert current != analyze(request).analysis_id
 

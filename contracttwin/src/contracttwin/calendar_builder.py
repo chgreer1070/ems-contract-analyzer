@@ -30,6 +30,16 @@ def build_calendar(
 
     effective = _one(facts, "date_role", "agreement_effective")
     term_end = _one(facts, "date_role", "term_end")
+    conflicts = []
+    for role in ("agreement_effective", "term_end"):
+        anchors = [fact for fact in facts if fact.operative and fact.attributes.get("date_role") == role]
+        if len({item.attributes.get("date") for item in anchors}) > 1:
+            conflicts.extend(anchors)
+            warnings.append(f"Conflicting {role.replace('_', ' ')} dates. The notice date cannot be determined.")
+            if role == "agreement_effective":
+                effective = None
+            else:
+                term_end = None
     amendments = [fact for fact in facts if fact.attributes.get("date_role") == "amendment_effective" and fact.operative]
     business_day = _business_day_rule(facts)
     typed = _typed_notice_dates(facts, typed_quarter_end, warnings)
@@ -56,7 +66,10 @@ def build_calendar(
             if windows is None:
                 message = "The price-notice date cannot be determined because an amendment effective date could not be cited."
                 warnings.append(message)
-                entries.append(_undated(history[-1], message))
+                hold = _undated(history[-1], message)
+                hold.citations = _quotes(history[-1], *history)
+                hold.depends_on = [rule.id for rule in history]
+                entries.append(hold)
             else:
                 entries.extend(
                     _anniversaries(
@@ -66,41 +79,27 @@ def build_calendar(
             # Date historical anniversary deadlines without marking superseded
             # quotations as handling a later ordinary replacement notice.
             handled.extend(rule for rule in history if rule.operative)
-        elif current:
-            entries.append(
-                _undated(
-                    current,
-                    "The price-notice rule is stated, but the calendar date cannot be determined because the effective date or the term end is missing.",
-                )
-            )
-            handled.append(current)
+        elif current or conflicts:
+            rule = current or history[-1]
+            reason = "conflicting dates are stated" if conflicts else "the effective date or the term end is missing"
+            hold = _undated(rule, f"The price-notice rule is stated, but the calendar date cannot be determined because {reason}.")
+            hold.citations = _quotes(rule, *history, *conflicts)
+            hold.depends_on = list(dict.fromkeys(item.id for item in history + conflicts))
+            entries.append(hold)
+            handled.append(rule)
 
-    # A section number or duration alone does not identify an obligation.
-    # Before-anniversary price history is handled above; keep PR46 direction and E&O fixes here.
     for notice in facts:
         attrs = notice.attributes
-        if not notice.operative or not any(k in attrs for k in (
-            "notice_business_days", "notice_days_before_anniversary",
-            "notice_days_after_anniversary", "notice_days_unresolved_anniversary",
-        )):
-            continue
-        if "notice_days_before_anniversary" in attrs:
-            # Prospective amendment windows already covered this family of rules.
+        if not notice.operative or "notice_business_days" not in attrs:
             continue
         handled.append(notice)
-        if attrs.get("conflicting") or "notice_days_unresolved_anniversary" in attrs:
+        if attrs.get("conflicting"):
             entries.append(_undated(notice, "The notice date cannot be determined. Review the trigger and period."))
-        elif "notice_business_days" in attrs:
-            entries.extend(_business_day_notice(notice, business_day, derived, documents, warnings, typed.get(notice.id)))
-        elif effective and term_end:
-            entries.extend(_directional_anniversaries(notice, effective, term_end, derived, documents, warnings))
         else:
-            entries.append(
-                _undated(
-                    notice,
-                    "The price-notice rule is stated, but the calendar date cannot be determined because the effective date or the term end is missing.",
-                )
-            )
+            entries.extend(_business_day_notice(
+                notice, business_day, derived, documents, warnings, typed.get(notice.id),
+                eligible=notice.id in typed,
+            ))
 
     for notice, days, kind, scope in _period_notices(facts, handled):
         entries.extend(_period_notice(notice, days, kind, scope, term_end, derived, documents, warnings))
@@ -111,11 +110,9 @@ def build_calendar(
     return entries, extra_facts, warnings
 
 
-def _typed_notice_dates(facts: list[Fact], value: str | None, warnings: list[str]) -> dict[str, str]:
+def _typed_notice_dates(facts: list[Fact], value: str | None, warnings: list[str]) -> dict[str, str | None]:
     """Bind a user assumption only to unresolved quarterly inventory rules."""
-    if not value:
-        return {}
-    if parse_iso_date(value).isoformat() != value or value[5:] not in {"03-31", "06-30", "09-30", "12-31"}:
+    if value and (parse_iso_date(value).isoformat() != value or value[5:] not in {"03-31", "06-30", "09-30", "12-31"}):
         raise ValueError("Use a calendar quarter-end as YYYY-MM-DD.")
     notices = [
         f for f in facts if f.operative and "notice_business_days" in f.attributes
@@ -139,7 +136,7 @@ def _typed_notice_dates(facts: list[Fact], value: str | None, warnings: list[str
         if f.attributes.get("quarter_input_eligible") and not f.attributes.get("conflicting")
         and not any(same_rule(f, example) for example in named)
     }
-    if not eligible:
+    if value and not eligible:
         reason = (
             f"the contract text already names the quarter-end {named[0].attributes['anchor_date']}"
             if named else "no unambiguous undated quarterly E&O notice was found"
@@ -148,34 +145,56 @@ def _typed_notice_dates(facts: list[Fact], value: str | None, warnings: list[str
     return eligible
 
 
+_ANNIVERSARY_KEYS = (
+    "notice_days_before_anniversary", "notice_days_after_anniversary",
+    "notice_days_unresolved_anniversary",
+)
+
+
 def _anniversary_histories(facts: list[Fact]) -> list[list[Fact]]:
-    """Group before-anniversary rules by section and notice party.
-
-    Independent obligations (different sections or parties) keep their own
-    histories. A replacement can retire a rule altogether; prior deadlines stay.
-    """
-    rules = [
-        fact for fact in facts
-        if "notice_days_before_anniversary" in fact.attributes
-        and fact.attributes.get("conflicting") is not True
-        and (fact.operative or "notice_superseded_by" in fact.attributes)
-    ]
-    by_scope: dict[tuple[str | None, str | None], list[Fact]] = {}
-    for rule in rules:
-        key = (rule.section, rule.attributes.get("notice_party"))
-        by_scope.setdefault(key, []).append(rule)
-
-    histories: list[list[Fact]] = []
-    for group in by_scope.values():
-        operative_values = {
-            rule.attributes["notice_days_before_anniversary"]
-            for rule in group
-            if rule.operative
-        }
-        # Never resolve competing current periods in one scope by picking one.
-        if len(operative_values) > 1:
+    """Link adjacent versions, keeping independent simultaneous duties separate."""
+    sections = {}
+    for fact in facts:
+        attrs = fact.attributes
+        direction = next((key for key in _ANNIVERSARY_KEYS if key in attrs), None)
+        version = attrs.get("notice_version")
+        if not direction or not (fact.operative or "notice_superseded_by" in attrs):
             continue
-        histories.append(group)
+        # Multiple substitutions within one instrument share one effective instant.
+        # Keep the intermediate evidence but give it no independent time in force.
+        if not fact.operative and version and version == attrs.get("notice_superseded_by"):
+            continue
+        versions = sections.setdefault(fact.section, {})
+        scope = (attrs.get("notice_party"), direction)
+        versions.setdefault(version, {}).setdefault(scope, []).append(fact)
+
+    histories = []
+    for versions in sections.values():
+        chains = []
+        for version, current in versions.items():
+            prior = [chain for chain in chains if version is not None
+                     and chain[-1].attributes.get("notice_superseded_by") == version]
+            remaining = dict(current)
+            # Match unique stable duties first. A sole replacement can change
+            # direction or party, including a simultaneous change of both.
+            for priority in ("both", "party", "sole"):
+                def matches(chain, scope):
+                    previous = chain[-1].attributes
+                    return priority == "sole" or (
+                        previous.get("notice_party") == scope[0]
+                        and (priority == "party" or scope[1] in previous)
+                    )
+
+                for key in list(remaining):
+                    candidates = [chain for chain in prior if matches(chain, key)]
+                    if len(candidates) != 1:
+                        continue
+                    chosen = candidates[0]
+                    if sum(matches(chosen, k) for k in remaining) == 1:
+                        chosen.extend(remaining.pop(key))
+                        prior.remove(chosen)
+            chains.extend(list(group) for group in remaining.values())
+        histories.extend(chains)
     return histories
 
 
@@ -193,7 +212,9 @@ class _NoticeWindow:
 def _notice_windows(history: list[Fact], boundaries: dict[str, Fact]) -> list[_NoticeWindow] | None:
     windows = []
     for rule in history:
-        source = rule.attributes.get("notice_version", "doc-base")
+        source = rule.attributes.get("notice_version")
+        if source is None:
+            return None
         successor = rule.attributes.get("notice_superseded_by")
         lower = boundaries.get(str(source))
         upper = boundaries.get(str(successor)) if successor is not None else None
@@ -201,6 +222,8 @@ def _notice_windows(history: list[Fact], boundaries: dict[str, Fact]) -> list[_N
             return None
         first = parse_iso_date(str(lower.attributes["date"])) if lower else date.min
         stop = parse_iso_date(str(upper.attributes["date"])) if upper else None
+        if stop is not None and stop <= first:
+            return None
         windows.append(_NoticeWindow(rule, first, stop, tuple(fact for fact in (lower, upper) if fact)))
     return windows
 
@@ -212,27 +235,54 @@ def _anniversaries(
     derived: list[Candidate],
     documents: dict[str, tuple[str, str]],
     warnings: list[str],
-    emitted_anniversaries: set[str] | None = None,
+    emitted_anniversaries: set[str],
 ) -> list[CalendarEntry]:
     start = parse_iso_date(str(effective.attributes["date"]))
     end = parse_iso_date(str(term_end.attributes["date"]))
     entries: list[CalendarEntry] = []
+    if all("notice_days_unresolved_anniversary" in w.rule.attributes for w in windows):
+        return [_undated(w.rule, "The notice date cannot be determined. Review the trigger and period.")
+                for w in windows if w.rule.operative]
+    if end.year > start.year + 40:
+        warnings.append("Annual notices beyond the 40-year calculation limit require separate review.")
     for year in range(start.year + 1, min(start.year + 40, end.year) + 1):
         anniversary, assumed = _anniversary(start, year)
         if anniversary > end:
             break
         # Evaluate each lead time against its own [effective, superseded)
         # window. A longer or shorter lead time can leave zero or two dates.
-        choices: dict[date, _NoticeWindow] = {}
+        choices: list[tuple[date, _NoticeWindow, str, int]] = []
+        unresolved = False
         for window in windows:
-            days = int(window.rule.attributes["notice_days_before_anniversary"])
-            if days >= anniversary.toordinal():
+            attrs = window.rule.attributes
+            if "notice_days_unresolved_anniversary" in attrs:
+                # Unsupported direction is not a license to invent a date.
+                days = int(attrs["notice_days_unresolved_anniversary"])
+                # Even if the amendment falls between anniversary and possible
+                # deadline, the unknown direction can affect this anniversary.
+                for sign in (-1, 1):
+                    try:
+                        possible = anniversary + timedelta(days=sign * days)
+                    except OverflowError:
+                        unresolved = True
+                        continue
+                    if window.covers(possible) or window.covers(anniversary):
+                        unresolved = True
                 continue
-            due = anniversary - timedelta(days=days)
+            direction = "after" if "notice_days_after_anniversary" in attrs else "before"
+            days = int(attrs[f"notice_days_{direction}_anniversary"])
+            try:
+                due = anniversary + timedelta(days=days if direction == "after" else -days)
+            except OverflowError:
+                if window.covers(anniversary):
+                    unresolved = True
+                continue
             if due >= start and window.covers(due):
-                choices[due] = window
-        if not choices and not any(window.covers(anniversary) for window in windows):
-            # The agreement did not yet have this rule, or it was removed.
+                if attrs.get("conflicting"):
+                    unresolved = True
+                else:
+                    choices.append((due, window, direction, days))
+        if not choices and not unresolved and not any(window.covers(anniversary) for window in windows):
             continue
         assumption_id = None
         if assumed:
@@ -261,11 +311,10 @@ def _anniversaries(
             assumption_id = accepted[0].id
         anniversary_iso = anniversary.isoformat()
         # One shared anniversary entry per date keeps single-history IDs stable.
-        emit_anniversary = emitted_anniversaries is None or anniversary_iso not in emitted_anniversaries
+        emit_anniversary = anniversary_iso not in emitted_anniversaries
         anniversary_depends = [effective.id, term_end.id] + ([assumption_id] if assumption_id else [])
         if emit_anniversary:
-            if emitted_anniversaries is not None:
-                emitted_anniversaries.add(anniversary_iso)
+            emitted_anniversaries.add(anniversary_iso)
             inference = _inference_candidate(
                 statement=f"The anniversary of the effective date in {year} is {anniversary_iso}.",
                 notice=effective,
@@ -287,27 +336,35 @@ def _anniversaries(
                     depends_on=inference.depends_on,
                 )
             )
-        if len(choices) != 1:
-            message = (
-                f"The price-notice date for the {anniversary_iso} anniversary cannot be determined. "
-                "Review the notice periods and their effective dates."
-            )
+        if anniversary < windows[0].first or unresolved or len(choices) != 1:
+            if anniversary < windows[0].first:
+                reason = "The anniversary predates the first applicable notice rule. Review retroactivity."
+            elif unresolved:
+                reason = "The direction, period or supported date range is uncertain. Review the cited text."
+            elif len(choices) > 1:
+                reason = (
+                    "More than one deadline falls within the period when its notice rule was in force. "
+                    "Review both versions immediately. Do not rely on the later date."
+                )
+            else:
+                reason = "No candidate deadline falls within its rule's effective period. Review the transition."
+            message = f"The price-notice date for the {anniversary_iso} anniversary cannot be determined. {reason}"
             warnings.append(message)
             sources = [effective, term_end]
             for window in windows:
                 sources.extend([window.rule, *window.evidence])
             hold = _undated(windows[-1].rule, message, suffix=f"price-notice-{year}")
-            hold.citations = _quotes(*sources)
+            hold.basis = reason
+            hold.citations = _quotes(windows[-1].rule, *sources)
             hold.depends_on = list(dict.fromkeys([*anniversary_depends, *(f.id for f in sources)]))
             entries.append(hold)
             continue
-        notice_date, selected = next(iter(choices.items()))
+        notice_date, selected, direction, days = choices[0]
         notice, evidence = selected.rule, selected.evidence
-        days = int(notice.attributes["notice_days_before_anniversary"])
         notice_inference = _inference_candidate(
             statement=(
-                f"Price-adjustment notice for the {anniversary_iso} anniversary is due "
-                f"{notice_date.isoformat()}, which is {days} days before that anniversary."
+                f"Price-adjustment notice for the {anniversary.isoformat()} anniversary is due "
+                f"{notice_date.isoformat()}, which is {days} days {direction} that anniversary."
             ),
             notice=notice,
             extra=[effective, term_end, *evidence],
@@ -316,122 +373,25 @@ def _anniversaries(
             + ([assumption_id] if assumption_id else []),
         )
         notice_inference.operative = notice.operative
+        basis = (f"The clause in force on the notice date requires {days} calendar days {direction} "
+                 "the anniversary. Assumes prospective amendments. Review retroactive or special transition terms.")
+        if notice_date > end:
+            basis += " The calculated date is after the stated term end. Review survival or renewal before relying on it."
+            warnings.append(f"The price-notice date {notice_date.isoformat()} is after the stated term end; survival or renewal requires review.")
         derived.append(notice_inference)
         entries.append(
             CalendarEntry(
-                # Rule identity keeps independent same-period notices from colliding.
-                id=stable_id(
-                    "calendar", notice.id, anniversary_iso, notice_date.isoformat(), "price-notice"
-                ),
+                id=stable_id("calendar", notice.id, anniversary.isoformat(), notice_date.isoformat(), "price-notice"),
                 kind="inference",
                 domain="notice",
                 description=notice_inference.statement,
                 date=notice_date.isoformat(),
                 operative=notice.operative,
                 citations=_quotes(notice, effective, term_end, *evidence),
-                basis=f"The clause in force on the notice date requires {days} calendar days before the anniversary.",
+                basis=basis,
                 depends_on=notice_inference.depends_on,
             )
         )
-    return entries
-
-
-def _directional_anniversaries(
-    notice: Fact,
-    effective: Fact,
-    term_end: Fact,
-    derived: list[Candidate],
-    documents: dict[str, tuple[str, str]],
-    warnings: list[str],
-) -> list[CalendarEntry]:
-    """Date a single operative after/before anniversary rule that is not in price-notice history."""
-    start = parse_iso_date(str(effective.attributes["date"]))
-    end = parse_iso_date(str(term_end.attributes["date"]))
-    direction = "after" if "notice_days_after_anniversary" in notice.attributes else "before"
-    days = int(notice.attributes[f"notice_days_{direction}_anniversary"])
-    entries: list[CalendarEntry] = []
-    year = start.year + 1
-    while year <= min(start.year + 40, end.year):
-        anniversary, assumed = _anniversary(start, year)
-        if anniversary > end:
-            break
-        assumption_id = None
-        if assumed:
-            effective_citation = effective.citations[0]
-            assumption = Candidate(
-                kind="assumption",
-                domain="notice",
-                statement=(
-                    f"The effective date is February 29. {year} has no February 29, so the anniversary "
-                    "was placed on February 28. The agreement does not state this convention."
-                ),
-                operative=True,
-                section=effective.section,
-                citation_section=effective_citation.section,
-                document_id=effective_citation.document_id,
-                document_name=effective_citation.document_name,
-                quote=effective_citation.quote,
-                attributes={"assumption": "february-29-anniversary"},
-            )
-            accepted, rejected = review_candidates([assumption], documents)
-            if rejected or not accepted:
-                warnings.append("A February 29 anniversary could not be cited, so that year was skipped.")
-                year += 1
-                continue
-            if not any(item.kind == "assumption" and item.statement == assumption.statement for item in derived):
-                derived.append(assumption)
-            assumption_id = accepted[0].id
-        try:
-            notice_date = anniversary + timedelta(days=days if direction == "after" else -days)
-        except OverflowError:
-            entries.append(_undated(notice, "Anniversary notice is outside the supported date range."))
-            break
-        inference = _inference_candidate(
-            statement=f"The anniversary of the effective date in {year} is {anniversary.isoformat()}.",
-            notice=notice,
-            extra=[effective, term_end],
-            attributes={"date": anniversary.isoformat(), "date_role": "anniversary"},
-            depends=[effective.id, term_end.id] + ([assumption_id] if assumption_id else []),
-        )
-        derived.append(inference)
-        notice_inference = _inference_candidate(
-            statement=(
-                f"Price-adjustment notice for the {anniversary.isoformat()} anniversary is due "
-                f"{notice_date.isoformat()}, which is {days} days {direction} that anniversary."
-            ),
-            notice=notice,
-            extra=[effective, term_end],
-            attributes={"date": notice_date.isoformat(), "date_role": "price_notice"},
-            depends=[effective.id, term_end.id, notice.id] + ([assumption_id] if assumption_id else []),
-        )
-        derived.append(notice_inference)
-        entries.append(
-            CalendarEntry(
-                id=stable_id("calendar", notice.id, anniversary.isoformat(), "anniversary"),
-                kind="inference",
-                domain="pricing",
-                description=inference.statement,
-                date=anniversary.isoformat(),
-                operative=True,
-                citations=_quotes(notice, effective, term_end),
-                basis="Counted one year at a time from the stated effective date, through the stated term end.",
-                depends_on=inference.depends_on,
-            )
-        )
-        entries.append(
-            CalendarEntry(
-                id=stable_id("calendar", notice.id, notice_date.isoformat(), "price-notice"),
-                kind="inference",
-                domain="notice",
-                description=notice_inference.statement,
-                date=notice_date.isoformat(),
-                operative=True,
-                citations=_quotes(notice, effective, term_end),
-                basis=f"The cited clause requires notice {days} days {direction} each anniversary. These are calendar days, not business days.",
-                depends_on=notice_inference.depends_on,
-            )
-        )
-        year += 1
     return entries
 
 
@@ -442,6 +402,7 @@ def _business_day_notice(
     documents: dict[str, tuple[str, str]],
     warnings: list[str],
     typed_quarter_end: str | None = None,
+    *, eligible: bool = False,
 ) -> list[CalendarEntry]:
     days = int(notice.attributes["notice_business_days"])
     anchor = notice.attributes.get("anchor_date")
@@ -466,6 +427,7 @@ def _business_day_notice(
             kind="fact",
             domain="excess_and_obsolete" if about_inventory else "notice",
             description=recurring,
+            typed_quarter_end_eligible=eligible,
             date=None,
             operative=notice.operative,
             citations=list(notice.citations),

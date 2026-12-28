@@ -310,16 +310,53 @@ def test_price_notice_transition_on_exact_new_deadline_and_on_old_deadline() -> 
     assert _price_dates(later) == ["2024-11-16", "2025-11-16", "2026-10-17"]
 
 
+def _restate_price_notice(subject: str, extra: str = "") -> str:
+    return (
+        "Section 1.3 is amended and restated in its entirety to read as follows:\n\n"
+        f"1.3 Price Notice. {subject} written notice at least thirty (30) days before each anniversary "
+        f"of the Effective Date before an annual price adjustment may take effect.{extra}"
+    )
+
+
 def test_two_plausible_deadlines_require_review_for_only_that_anniversary() -> None:
-    change = 'Section 1.3 is amended by substituting "thirty (30)" for "sixty (60)".'
-    result = _read(("Change", _amendment("December 1, 2025", change)))
-    assert _price_dates(result) == ["2024-11-16", "2026-12-16"]
-    (hold,) = [e for e in result.calendar if not e.date and "2026-01-15" in e.description]
-    assert hold.operative and "cannot be determined" in hold.description
-    assert any(e.date == "2026-01-15" for e in result.calendar)
-    assert {c.document_name for c in hold.citations} == {"Change", "Base"}
-    assert not any(f.attributes.get("date_role") == "price_notice"
-                   and f.attributes["date"] in {"2025-11-16", "2025-12-16"} for f in result.facts)
+    substitution = 'Section 1.3 is amended by substituting "thirty (30)" for "sixty (60)".'
+    for base, change in (
+        (BASE, substitution),
+        (BASE, _restate_price_notice("Manufacturer is required to give")),
+        (BASE, _restate_price_notice("Give")),
+        (BASE.replace("Manufacturer shall give", "Give"), _restate_price_notice("Manufacturer shall give")),
+    ):
+        # Both dates qualify only when the change takes effect after the old
+        # November 16 deadline and on or before the new December 16 deadline.
+        for when in ("November 17, 2025", "December 1, 2025", "December 16, 2025"):
+            amendment = _amendment(when, change)
+            result = analyze(AnalysisRequest("Base", base, [("Change", amendment, None)]))
+            assert _price_dates(result) == ["2024-11-16", "2026-12-16"], (when, change)
+            (hold,) = [e for e in result.calendar if e.date is None and "price-notice" in e.description]
+            assert hold.operative and "2026-01-15" in hold.description and "cannot be determined" in hold.description
+            assert "More than one deadline" in hold.basis
+            assert {c.document_name for c in hold.citations} == {"Change", "Base"}
+            assert result.warnings.count(hold.description) == 1
+            assert sum(e.date == "2026-01-15" for e in result.calendar) == 1
+            assert any(c.document_name == "Base" and "sixty (60)" in c.quote for c in hold.citations)
+            assert any(c.document_name == "Change" and "thirty (30)" in c.quote for c in hold.citations)
+            rules = [f for f in result.facts if "notice_days_before_anniversary" in f.attributes]
+            assert len(rules) == 2 and all(f.id in hold.depends_on for f in rules)
+            assert not any(f.attributes.get("date_role") == "price_notice"
+                           and f.attributes["date"] in {"2025-11-16", "2025-12-16"} for f in result.facts)
+
+
+def test_restated_notice_keeps_an_independent_party_in_the_same_section() -> None:
+    customer = " Customer shall give written notice forty-five (45) days before each anniversary of the Effective Date."
+    base = BASE.replace("may take effect.", "may take effect." + customer)
+    change = _restate_price_notice("Manufacturer is required to give", customer)
+    amendment = _amendment("December 1, 2025", change)
+    result = analyze(AnalysisRequest("Base", base, [("Change", amendment, None)]))
+    assert sorted(_price_dates(result)) == [
+        "2024-11-16", "2024-12-01", "2025-12-01", "2026-12-01", "2026-12-16",
+    ]
+    (hold,) = [e for e in result.calendar if e.date is None and "2026-01-15" in e.description]
+    assert all(f.id not in hold.depends_on for f in result.facts if f.attributes.get("notice_party") == "customer")
 
 
 def test_ending_an_anniversary_rule_preserves_history_only() -> None:
