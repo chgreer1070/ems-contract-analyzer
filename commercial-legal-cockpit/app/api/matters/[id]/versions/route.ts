@@ -9,7 +9,7 @@ export async function GET(request:Request,context:{params:Promise<{id:string}>})
     const principal=await requireMatterAccess(request,matterId,false);
     if(principal.demo)return Response.json({ok:true,mode:"demo",versions:[]});
     const versions=await query(`
-      select av.id,av.version_number,av.label,av.status,av.effective_date,av.created_at,
+      select av.id,av.version_number,av.label,av.status,av.effective_date,av.signed_date::text as signed_date,av.created_at,
              coalesce(json_agg(json_build_object(
                'documentId',d.id,'filename',d.filename,'documentType',d.document_type,
                'displayOrder',avd.display_order

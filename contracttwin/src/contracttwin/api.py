@@ -11,8 +11,9 @@ import hashlib
 import hmac
 import json
 import os
+import sqlite3
 
-from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -26,6 +27,11 @@ from contracttwin.models import (
     InputDocument,
     ReadingVersion,
     Revision,
+)
+from contracttwin.obligations_csv import (
+    ObligationsCsvError,
+    build_analysis_from_obligations_csv,
+    parse_obligations_csv,
 )
 from contracttwin.pipeline import AnalysisRequest, analyze
 from contracttwin.forecast_scenario import ForecastScenarioResult, Timing, run_forecast_scenario
@@ -208,6 +214,49 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return _read(body, base, amendments, actor)
 
+    @protected.post("/v1/agreements/obligations-csv", response_model=AgreementAnalysis)
+    async def import_obligations_csv(
+        response: Response,
+        file: UploadFile = File(...),
+        source: UploadFile = File(...),
+        agreement_key: str | None = Form(default=None),
+        actor: str = Depends(require_api_key),
+    ) -> AgreementAnalysis:
+        """Import a Native v2 obligations CSV with exact-quote verification. Synthetic data only in tests."""
+
+        csv_name = file.filename or ""
+        if not csv_name.lower().endswith(".csv"):
+            raise HTTPException(status_code=400, detail="The obligations upload must be a .csv file.")
+        try:
+            csv_bytes = await _read_capped(file)
+            source_bytes = await _read_capped(source)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            source_text = source_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=400, detail="The source file is not valid UTF-8.") from exc
+
+        form_key = (agreement_key or "").strip() or None
+        try:
+            stored, import_result = await run_in_threadpool(
+                _import_obligations_csv,
+                csv_bytes,
+                source_text,
+                source.filename,
+                form_key,
+                actor,
+            )
+        except ObligationsCsvError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from exc
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="A concurrent write blocked storing this obligations CSV import.",
+            ) from exc
+        response.headers["X-Import-Result"] = import_result
+        return stored
+
     @protected.get("/v1/agreements/{analysis_id}", response_model=AgreementAnalysis)
     def get_agreement(analysis_id: str, actor: str = Depends(require_api_key)) -> AgreementAnalysis:
         found = get_repository().get(analysis_id)
@@ -317,6 +366,37 @@ def clear_store() -> None:
         os.remove(path)
     _repository = None
     _repository_path = None
+
+
+def _import_obligations_csv(
+    csv_bytes: bytes,
+    source_text: str,
+    source_filename: str | None,
+    form_agreement_key: str | None,
+    actor: str,
+) -> tuple[AgreementAnalysis, str]:
+    """Parse, quote-check, and store a CSV import. Blocking; call from a worker thread."""
+
+    parsed = parse_obligations_csv(csv_bytes, form_agreement_key=form_agreement_key)
+    analysis = build_analysis_from_obligations_csv(
+        parsed,
+        source_text=source_text,
+        source_filename=source_filename,
+    )
+    repository = get_repository()
+    # created/reused comes from the store itself so overlapping identical imports
+    # cannot both report "created" from a stale versions() snapshot.
+    stored, created = repository.save_with_status(analysis, parsed.agreement_key)
+    import_result = "created" if created else "reused"
+    action = "reading.created" if created else "reading.reused"
+    repository.append_audit(
+        actor,
+        action,
+        stored.agreement_key,
+        stored.analysis_id,
+        f"Version {stored.version} of the obligations CSV reading.",
+    )
+    return stored, import_result
 
 
 def _read(body: AgreementInput, base: Extraction, amendments: list[Extraction], actor: str) -> AgreementAnalysis:
