@@ -11,6 +11,12 @@ export function readMatterReadingBody(request: Request): Promise<unknown>;
 export function parseMatterReadingDocumentIds(body: unknown): { baseDocumentId: string; amendmentDocumentIds: string[] };
 /** Optional typed quarter-end (YYYY-03-31 / YYYY-06-30 / YYYY-09-30 / YYYY-12-31), or null when omitted. */
 export function parseTypedQuarterEnd(body: unknown): string | null;
+/** Product, proposed increase percent, and optional quantity. Cockpit does no money math. */
+export function parsePriceScenarioInputs(body: unknown): {
+  product: string;
+  proposedIncreasePercent: string;
+  quantity: number | null;
+};
 
 export type MatterReadingDocument = {
   id: string;

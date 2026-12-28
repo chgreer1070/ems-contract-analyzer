@@ -20,7 +20,37 @@ type ReadingFact = {
   operative: boolean;
   id: string;
   kind: "fact" | "inference" | "assumption";
+  attributes?: Record<string, string | number | boolean | null>;
   citations: Array<{ quote: string; originalFilename: string; section: string | null; sourceDocumentId: string | null }>;
+};
+
+type PriceScenarioCitation = {
+  quote: string;
+  originalFilename: string;
+  section: string | null;
+  sourceDocumentId: string | null;
+};
+
+type PriceScenarioResult = {
+  determination: "supported" | "cannot_be_determined";
+  status: "Within stated cap" | "Exceeds stated cap" | null;
+  reason: string | null;
+  product: string;
+  proposedIncreasePercent: string;
+  quantity: number | null;
+  contractUnitPrice: string | null;
+  proposedUnitPrice: string | null;
+  maximumUnitPrice: string | null;
+  difference: string | null;
+  capPercent: string | null;
+  proposedRevenueIncrease: string | null;
+  revenueIncreaseAtCap: string | null;
+  amountAboveCap: string | null;
+  priceCitation: PriceScenarioCitation | null;
+  capCitation: PriceScenarioCitation | null;
+  assumptionLabel: string;
+  scenarioNote: string;
+  noticePointer: string;
 };
 
 type ReadingImpact = {
@@ -157,6 +187,160 @@ function needsTypedQuarterEndInput(deadlines: ReadingDeadline[]): boolean {
   return hasUndatedNamedRule && !hasDatedEo;
 }
 
+function namedProductsFromReading(facts: ReadingFact[]): string[] {
+  const products = new Set<string>();
+  for (const fact of facts) {
+    const sku = fact.attributes?.sku;
+    if (typeof sku === "string" && sku.trim() && fact.attributes?.unit_price != null) {
+      products.add(sku.trim());
+    }
+  }
+  return [...products].sort();
+}
+
+function PriceIncreaseScenarioSection({
+  products,
+  product,
+  proposedIncrease,
+  quantity,
+  busy,
+  error,
+  result,
+  onProductChange,
+  onProposedIncreaseChange,
+  onQuantityChange,
+  onSubmit,
+}: {
+  products: string[];
+  product: string;
+  proposedIncrease: string;
+  quantity: string;
+  busy: boolean;
+  error: string | null;
+  result: PriceScenarioResult | null;
+  onProductChange: (value: string) => void;
+  onProposedIncreaseChange: (value: string) => void;
+  onQuantityChange: (value: string) => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <div data-testid="matter-reading-price-scenario" style={{ margin: "0 0 14px" }}>
+      <h3 style={{ margin: "0 0 6px", fontSize: 16 }}>Check a price increase</h3>
+      <p style={{ margin: "0 0 10px", fontSize: 13, color: "#3d4a55" }}>
+        Temporary scenario only. It is not saved, not a notice, and not an approval.
+      </p>
+      <div style={{ display: "grid", gap: 8, maxWidth: 420 }}>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Product
+          <select
+            data-testid="price-scenario-product"
+            disabled={products.length === 0}
+            value={product}
+            onChange={(event) => onProductChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          >
+            <option value="">{products.length === 0 ? "No named product price in this reading" : "Choose a product"}</option>
+            {products.map((sku) => (
+              <option key={sku} value={sku}>
+                {sku}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Proposed annual increase (%)
+          <input
+            data-testid="price-scenario-increase"
+            type="text"
+            inputMode="decimal"
+            placeholder="2"
+            value={proposedIncrease}
+            onChange={(event) => onProposedIncreaseChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          />
+        </label>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Quantity (optional)
+          <input
+            data-testid="price-scenario-quantity"
+            type="text"
+            inputMode="numeric"
+            placeholder="10000"
+            value={quantity}
+            onChange={(event) => onQuantityChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          />
+        </label>
+        <button
+          type="button"
+          data-testid="price-scenario-submit"
+          disabled={busy || !product || !proposedIncrease.trim()}
+          onClick={onSubmit}
+          style={{ padding: "9px 13px", border: "1px solid #17212b", borderRadius: 8, background: "white", color: "#17212b", fontWeight: 800, width: "fit-content" }}
+        >
+          {busy ? "Checking…" : "Check this increase"}
+        </button>
+      </div>
+      {error ? (
+        <p data-testid="price-scenario-error" role="alert" style={{ margin: "10px 0 0", fontSize: 13, color: "#8a1f11" }}>
+          {error}
+        </p>
+      ) : null}
+      {result ? (
+        <div data-testid="price-scenario-result" style={{ marginTop: 12, padding: "10px 12px", border: "1px solid #e0e5ea", borderRadius: 8 }}>
+          <p data-testid="price-scenario-assumption" style={{ margin: "0 0 6px", fontWeight: 700 }}>
+            {result.assumptionLabel}
+          </p>
+          <p data-testid="price-scenario-note" style={{ margin: "0 0 8px", fontSize: 13, color: "#3d4a55" }}>
+            {result.scenarioNote}
+          </p>
+          <p data-testid="price-scenario-notice-pointer" style={{ margin: "0 0 8px", fontSize: 13, color: "#3d4a55" }}>
+            {result.noticePointer}
+          </p>
+          {result.determination === "cannot_be_determined" ? (
+            <p data-testid="price-scenario-undetermined" style={{ margin: 0 }}>
+              Cannot be determined — {result.reason}
+            </p>
+          ) : (
+            <div data-testid="price-scenario-supported" style={{ display: "grid", gap: 4, fontSize: 14 }}>
+              <div>Contract unit price: <strong data-testid="price-scenario-contract-price">{result.contractUnitPrice}</strong></div>
+              <div>Proposed unit price: <strong data-testid="price-scenario-proposed-price">{result.proposedUnitPrice}</strong></div>
+              <div>Maximum unit price at the {result.capPercent}% cap: <strong data-testid="price-scenario-max-price">{result.maximumUnitPrice}</strong></div>
+              <div>Difference (proposed minus cap maximum): <strong data-testid="price-scenario-difference">{result.difference}</strong></div>
+              <div>Status: <strong data-testid="price-scenario-status">{result.status}</strong></div>
+              {result.quantity != null ? (
+                <>
+                  <div>Proposed revenue increase for {result.quantity.toLocaleString()} units: <strong data-testid="price-scenario-proposed-revenue">{result.proposedRevenueIncrease}</strong></div>
+                  <div>Revenue increase at the cap: <strong data-testid="price-scenario-capped-revenue">{result.revenueIncreaseAtCap}</strong></div>
+                  <div>Amount of proposal above the cap: <strong data-testid="price-scenario-above-cap">{result.amountAboveCap}</strong></div>
+                </>
+              ) : null}
+            </div>
+          )}
+          {result.priceCitation ? (
+            <blockquote data-testid="price-scenario-price-quote" style={{ marginTop: 8 }}>
+              {result.priceCitation.quote}
+              <footer>
+                {result.priceCitation.originalFilename}
+                {result.priceCitation.section ? ` · Section ${result.priceCitation.section}` : ""}
+              </footer>
+            </blockquote>
+          ) : null}
+          {result.capCitation ? (
+            <blockquote data-testid="price-scenario-cap-quote" style={{ marginTop: 8 }}>
+              {result.capCitation.quote}
+              <footer>
+                {result.capCitation.originalFilename}
+                {result.capCitation.section ? ` · Section ${result.capCitation.section}` : ""}
+              </footer>
+            </blockquote>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function NoticeDeadlinesSection({
   deadlines,
   typedQuarterEnd,
@@ -262,7 +446,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [baseId, setBaseId] = useState("");
   const [amendmentIds, setAmendmentIds] = useState<string[]>([]);
-  const [busyTarget, setBusyTarget] = useState<"reading" | "deadlines" | "typed-quarter-end" | null>(null);
+  const [busyTarget, setBusyTarget] = useState<"reading" | "deadlines" | "typed-quarter-end" | "price-scenario" | null>(null);
   const [reading, setReading] = useState<ReadingResponse | null>(null);
   const [snapshots, setSnapshots] = useState<SavedReadingSnapshot[]>([]);
   const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
@@ -271,13 +455,34 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [deadlinesReading, setDeadlinesReading] = useState<DeadlinesResponse | null>(null);
   const [typedQuarterEnd, setTypedQuarterEnd] = useState("");
   const [typedQuarterEndError, setTypedQuarterEndError] = useState<string | null>(null);
+  const [priceProduct, setPriceProduct] = useState("");
+  const [priceIncrease, setPriceIncrease] = useState("");
+  const [priceQuantity, setPriceQuantity] = useState("");
+  const [priceScenario, setPriceScenario] = useState<PriceScenarioResult | null>(null);
+  const [priceScenarioError, setPriceScenarioError] = useState<string | null>(null);
   const readingGenerationRef = useRef(0);
+  const priceScenarioGenerationRef = useRef(0);
   const activeReadingAnalysisIdRef = useRef<string | null>(null);
   const busy = busyTarget !== null;
 
   function clearTypedQuarterEnd() {
     setTypedQuarterEnd("");
     setTypedQuarterEndError(null);
+  }
+
+  function clearPriceScenario() {
+    priceScenarioGenerationRef.current += 1;
+    setPriceScenario(null);
+    setPriceScenarioError(null);
+    // An input change invalidates the in-flight request, so it must not leave the page stuck on Checking….
+    setBusyTarget((current) => (current === "price-scenario" ? null : current));
+  }
+
+  function resetPriceScenarioInputs() {
+    clearPriceScenario();
+    setPriceProduct("");
+    setPriceIncrease("");
+    setPriceQuantity("");
   }
 
   useEffect(() => {
@@ -326,6 +531,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     setSaveNote(null);
     setDeadlinesReading(null);
     setTypedQuarterEndError(null);
+    resetPriceScenarioInputs();
     try {
       const response = await fetch(`/api/matters/${matterId}/reading`, {
         method: "POST",
@@ -345,6 +551,43 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     }
   }
 
+  async function checkPriceScenario() {
+    const generation = ++priceScenarioGenerationRef.current;
+    setBusyTarget("price-scenario");
+    setPriceScenarioError(null);
+    setPriceScenario(null);
+    try {
+      const payload: {
+        baseDocumentId: string;
+        amendmentDocumentIds: string[];
+        product: string;
+        proposedIncreasePercent: string;
+        quantity?: string;
+      } = {
+        baseDocumentId: baseId,
+        amendmentDocumentIds: amendmentIds,
+        product: priceProduct,
+        proposedIncreasePercent: priceIncrease.trim(),
+      };
+      if (priceQuantity.trim()) payload.quantity = priceQuantity.trim();
+      const response = await fetch(`/api/matters/${matterId}/reading/price-scenario`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = (await response.json()) as { ok?: boolean; error?: string; scenario?: PriceScenarioResult; relianceRecord?: boolean; approval?: boolean };
+      if (!response.ok) throw new Error(body.error || "The price scenario could not be completed.");
+      if (generation !== priceScenarioGenerationRef.current) return;
+      if (!body.scenario) throw new Error("The price scenario could not be completed.");
+      setPriceScenario(body.scenario);
+    } catch (reason: unknown) {
+      if (generation !== priceScenarioGenerationRef.current) return;
+      setPriceScenarioError(reason instanceof Error ? reason.message : "The price scenario could not be completed.");
+    } finally {
+      if (generation === priceScenarioGenerationRef.current) setBusyTarget(null);
+    }
+  }
+
   async function readDeadlines(options?: { typedQuarterEnd?: string }) {
     const typed = options?.typedQuarterEnd;
     readingGenerationRef.current += 1;
@@ -356,6 +599,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       setReading(null);
       setDeadlinesReading(null);
       setTypedQuarterEndError(null);
+      resetPriceScenarioInputs();
     } else {
       setTypedQuarterEndError(null);
     }
@@ -464,6 +708,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                   setDeadlinesReading(null);
                   setSaveNote(null);
                   clearTypedQuarterEnd();
+                  resetPriceScenarioInputs();
                 }}
                 style={{ display: "block", marginTop: 4, padding: 8, maxWidth: 480 }}
               >
@@ -490,6 +735,7 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
                         setDeadlinesReading(null);
                         setSaveNote(null);
                         clearTypedQuarterEnd();
+                        resetPriceScenarioInputs();
                         setAmendmentIds((current) =>
                           event.target.checked ? [...current, document.id] : current.filter((id) => id !== document.id),
                         );
@@ -554,6 +800,28 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
               {saveBusy ? "Saving…" : "Save non-reliance snapshot"}
             </button>
             {saveNote ? <p data-testid="reading-snapshot-saved">{saveNote}</p> : null}
+            <PriceIncreaseScenarioSection
+              products={namedProductsFromReading(reading.facts)}
+              product={priceProduct}
+              proposedIncrease={priceIncrease}
+              quantity={priceQuantity}
+              busy={busyTarget === "price-scenario"}
+              error={priceScenarioError}
+              result={priceScenario}
+              onProductChange={(value) => {
+                clearPriceScenario();
+                setPriceProduct(value);
+              }}
+              onProposedIncreaseChange={(value) => {
+                clearPriceScenario();
+                setPriceIncrease(value);
+              }}
+              onQuantityChange={(value) => {
+                clearPriceScenario();
+                setPriceQuantity(value);
+              }}
+              onSubmit={() => void checkPriceScenario()}
+            />
             <ul>
               {reading.facts.map((fact) => (
                 <li key={fact.id} data-testid="matter-reading-fact">
