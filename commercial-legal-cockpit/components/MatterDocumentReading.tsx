@@ -230,7 +230,7 @@ function PriceIncreaseScenarioSection({
           Product
           <select
             data-testid="price-scenario-product"
-            disabled={busy || products.length === 0}
+            disabled={products.length === 0}
             value={product}
             onChange={(event) => onProductChange(event.target.value)}
             style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
@@ -250,7 +250,6 @@ function PriceIncreaseScenarioSection({
             type="text"
             inputMode="decimal"
             placeholder="2"
-            disabled={busy}
             value={proposedIncrease}
             onChange={(event) => onProposedIncreaseChange(event.target.value)}
             style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
@@ -263,7 +262,6 @@ function PriceIncreaseScenarioSection({
             type="text"
             inputMode="numeric"
             placeholder="10000"
-            disabled={busy}
             value={quantity}
             onChange={(event) => onQuantityChange(event.target.value)}
             style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
