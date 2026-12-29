@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from contracttwin.models import AgreementAnalysis, Citation, Fact
 from contracttwin.pipeline import AnalysisRequest, analyze
+from contracttwin.precedence import unparsed_amendment_text
 from contracttwin.price_scenario import (
     _NAMED_PRODUCT,
     _NEXT_SECTION,
@@ -253,7 +254,7 @@ _NCNR_PURCHASE_DEADLINE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _FIRM_PERIOD_MENTION = re.compile(r"\bfirm\s+period\b", re.IGNORECASE)
-_STANDARD_MATERIALS = re.compile(r"\bstandard\s+materials?\b", re.IGNORECASE)
+_STANDARD_MATERIALS = re.compile(r"\b(?:standard|commodity)[\s-]+materials?\b", re.IGNORECASE)
 # Harborline §4.2 form only: customer liability for E&O standard materials when
 # purchased within N days of the forecast demand date. Extra conditions, other
 # reference dates, and non-day units are outside this allowlist.
@@ -295,7 +296,8 @@ _STANDARD_MATERIALS_EXCLUSION_PHRASE = (
     r"is\s+not\s+obligated\s+to\s+(?:pay|reimburse|purchase)|"
     r"not\s+liable|no\s+liability|"
     r"exclud(?:e|es|ed|ing)|exclusion|"
-    r"waives?\b[^\n.]{0,40}\bliability)"
+    r"waives?\b[^\n.]{0,40}\bliability|waiv(?:ed|er)|"
+    r"liabilit(?:y|ies)|prior\s+(?:written\s+)?approval|subject\s+to)"
 )
 _STANDARD_MATERIALS_EXCLUSION_MENTION = re.compile(
     rf"\b{_STANDARD_MATERIALS_EXCLUSION_PHRASE}\b"
@@ -1409,7 +1411,10 @@ def _unapplied_standard_materials_from_amendment_text(
         if not unapplied:
             continue
         text = texts_by_id.get(document.document_id, "")
-        if text and _STANDARD_MATERIALS_CHANGE.search(text):
+        # The ledger records specific failed substitutions/schedule changes separately.
+        # Only inspect unmapped material, not a successfully applied replacement
+        # that happens to share a document with an unrelated unread instruction.
+        if text and _STANDARD_MATERIALS_CHANGE.search(unparsed_amendment_text(text)):
             return (
                 "An amendment that changes Section 4.2 or the standard-materials clause "
                 "was not applied, so standard materials cannot be valued."
@@ -1619,6 +1624,7 @@ def _eligible_standard_materials_clause(
         if not (
             _STANDARD_MATERIALS_LIABILITY_MENTION.search(text)
             or _STANDARD_MATERIALS_EXCLUSION_MENTION.search(text)
+            or re.search(r"\b(?:liabilit(?:y|ies)|waiv(?:e|ed|es|er)|approval|consent|reimburs\w*|exclu\w*|subject\s+to|unless|except)\b", text, re.I)
         ):
             continue
         candidates.append((section, text))

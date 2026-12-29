@@ -96,6 +96,7 @@ _SOFT_WRAP = r"(?:[^\n]|\n(?!\n))"
 _UNREAD_CHANGE = re.compile(
     r"Section\s+\d+(?:\.\d+)*\b[^\n]{0,120}?\b(?:is|are)\s+(?:hereby\s+)?(?:amended|deleted|replaced|restated|struck)\b"
     r"|\bsubstitut(?:e|ed|es|ing)\b"
+    r"|\b(?:standard|commodity)[\s-]+materials?\b"
     # Wrapped amendment lines and hyphenated "standard-materials" / "commodity-materials"
     # must still surface as unread; soft-wrap gaps stay inside one sentence/paragraph.
     rf"|\b(?:standard|commodity)[\s-]+materials?\b{_SOFT_WRAP}{{0,200}}?"
@@ -310,16 +311,32 @@ def _has_unparsed_change(text: str, substitutions: list["_Substitution"], schedu
     A recognized substitution that could not be applied gets its own warning, so it is not counted here.
     """
 
+    return bool(_UNREAD_CHANGE.search(unparsed_amendment_text(text, substitutions, schedule_lines)))
+
+
+def unparsed_amendment_text(
+    text: str,
+    substitutions: list["_Substitution"] | None = None,
+    schedule_lines: list[str] | None = None,
+) -> str:
+    """Mask parsed instructions; their application failures have separate warnings.
+
+    Keep newline boundaries so words from unrelated amendment instructions
+    cannot be joined into a false standard-materials change.
+    """
     covered = _covered_spans(text)
+    substitutions = _substitutions(text) if substitutions is None else substitutions
+    if schedule_lines is None:
+        schedule_lines = _schedule_changes(text, _operations(text), substitutions)
     covered.extend((item.line_start, item.line_end) for item in substitutions)
     for line in schedule_lines:
         start = text.find(line)
         if start >= 0:
             covered.append((start, start + len(line)))
-    return any(
-        not any(start <= match.start() and match.end() <= end for start, end in covered)
-        for match in _UNREAD_CHANGE.finditer(text)
-    )
+    chars = list(text)
+    for start, end in covered:
+        chars[start:end] = ["\n" if char == "\n" else " " for char in chars[start:end]]
+    return "".join(chars)
 
 
 def _operations(text: str) -> list[tuple[int, str, str]]:
