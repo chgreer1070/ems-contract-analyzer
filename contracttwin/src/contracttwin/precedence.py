@@ -206,7 +206,7 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
         applied = 0
         if not operations and _SECTION_REPLACEMENT_MENTION.search(amendment.text):
             ledger.warnings.append(
-                f"{amendment.name} mentions a replacement, but that replacement could not be read. The earlier section was left unchanged."
+                f"{amendment.name} mentions a replacement, but that replacement could not be read and was not applied. The earlier section was left unchanged."
             )
         elif _has_unparsed_change(amendment.text, substitutions, schedule_changes):
             if operations or substitutions:
@@ -328,7 +328,11 @@ def unparsed_amendment_text(
     substitutions = _substitutions(text) if substitutions is None else substitutions
     if schedule_lines is None:
         schedule_lines = _schedule_changes(text, _operations(text), substitutions)
-    covered.extend((item.line_start, item.line_end) for item in substitutions)
+    # Keep the full line for citations, but never hide adjacent sentences.
+    # Malformed instructions already report the entire line in a specific warning.
+    covered.extend((item.line_start, item.line_end) for item in substitutions if item.problem)
+    covered.extend((item.start, item.instruction_end) for item in substitutions
+                   if item.instruction_end is not None)
     for line in schedule_lines:
         start = text.find(line)
         if start >= 0:
@@ -373,6 +377,7 @@ class _Substitution:
     new: str | None
     every: bool
     problem: str | None = None
+    instruction_end: int | None = None
 
 
 def _substitutions(text: str) -> list[_Substitution]:
@@ -404,6 +409,7 @@ def _read_substitution(line: str, line_start: int, line_end: int) -> _Substituti
         if match is not None:
             return _Substitution(
                 start=line_start + match.start(),
+                instruction_end=line_start + match.end(),
                 line_start=line_start,
                 line_end=line_end,
                 line=line,
@@ -419,6 +425,7 @@ def _read_substitution(line: str, line_start: int, line_end: int) -> _Substituti
         if len(parts) == 2 and parts[0].strip() and parts[1].strip():
             return _Substitution(
                 start=line_start + plain.start(),
+                instruction_end=line_start + plain.end(),
                 line_start=line_start,
                 line_end=line_end,
                 line=line,

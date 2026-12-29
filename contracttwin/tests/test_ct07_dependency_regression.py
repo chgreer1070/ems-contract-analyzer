@@ -55,3 +55,62 @@ def test_standard_materials_dependency_scope(extra, amendment, days, expected, h
         assert result.standard_materials_window_days == (30 if amendment else 60)
     if amendment and UNRELATED in amendment:
         assert any("was not applied" in warning for warning in analyze(request).warnings)
+
+
+@pytest.mark.parametrize("extra,instruction,window", [
+    ("\n\n4.3 Eligibility. Only standard materials approved in writing by Customer qualify under Section 4.2.", "", "sixty"),
+    ("", 'Section 2.1 is amended by substituting "USD 13.00" for "USD 12.40". Customer liability for standard materials is waived.', "sixty"),
+    ("", 'Customer liability for standard materials is waived. Section 2.1 is amended by substituting "USD 13.00" for "USD 12.40".', "sixty"),
+    ("", 'Section 2.1 is amended by substituting USD 13.00 for USD 12.40. Customer liability for standard materials is waived.', "sixty"),
+    ("", "", "thirty"),
+], ids=["written-approval", "suffix", "prefix", "plain-suffix", "conflicting-window"])
+def test_unresolved_eligibility(extra, instruction, window):
+    amendments = [("Amendment No. 3", HEADER + instruction + "\n\n" + END, None)] if instruction else []
+    request = AnalysisRequest(base_name="Base", base_text=BASE.replace("within sixty (60) days of the forecast", f"within {window} (60) days of the forecast") + extra, amendments=amendments)
+    result = run_forecast_scenario(
+        request, product="NW-100", forecast_units=10000, proposed_reduction_units=3000,
+        timing="outside_firm_period", standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert result.standard_materials_value is None
+    assert result.standard_materials_window_days is None
+    assert result.standard_materials_withheld_reason
+    assert result.approval is False and result.reliance_record is False
+
+
+def test_price_notice_transition_has_one_undated_hold():
+    amendment = HEADER.replace("May 1, 2025", "December 1, 2025") + """A. Section 2.4 of the Agreement is deleted and replaced in its entirety with the following:
+
+2.4 Price Notice. Customer shall give written notice at least thirty (30) days after each anniversary of the Effective Date before an annual price adjustment may take effect."""
+    result = analyze(AnalysisRequest(base_name="Base", base_text=BASE,
+                                    amendments=[("Change", amendment, None)]))
+    notices = [e for e in result.calendar if "2026-01-15" in e.description and "notice" in e.description.lower()]
+    assert len(notices) == 1 and notices[0].date is None
+    assert notices[0].operative and "More than one deadline" in notices[0].basis
+    assert result.warnings.count(notices[0].description) == 1
+    assert {c.document_name for c in notices[0].citations if "anniversary" in c.quote} == {"Base", "Change"}
+    assert not any(e.date in ("2025-11-16", "2026-02-14") for e in result.calendar)
+
+
+def test_conflicting_ncnr_commitment_blocks_reduction():
+    request = AnalysisRequest(base_name="Base", base_text=BASE + (
+        "\n\n3.4 NCNR Commitment. The NCNR commitment is one hundred twenty (120) days from receipt of each rolling "
+        "forecast."
+    ), amendments=[])
+    result = run_forecast_scenario(request, product="NW-100", forecast_units=10000,
+                                   proposed_reduction_units=1500, timing="outside_firm_period")
+    assert result.determination == "cannot_be_determined"
+    assert result.firm_period_days is None and result.allowed_reduction_units is None
+
+
+def test_inline_replacement_cannot_leave_old_window_active():
+    inline = REPLACE.replace(":\n\n", ": ")
+    request = AnalysisRequest(base_name="Base", base_text=BASE, amendments=[
+        ("Change", HEADER + inline + END, None)])
+    result = run_forecast_scenario(
+        request, product="NW-100", forecast_units=10000, proposed_reduction_units=3000,
+        timing="outside_firm_period", standard_materials_actual_cost_usd="3000.00",
+        purchase_to_demand_days=45,
+    )
+    assert result.standard_materials_value is None
+    assert result.standard_materials_withheld_reason or result.standard_materials_window_days == 30

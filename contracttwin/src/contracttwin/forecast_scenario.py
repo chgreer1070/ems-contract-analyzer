@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from contracttwin.models import AgreementAnalysis, Citation, Fact
 from contracttwin.pipeline import AnalysisRequest, analyze
 from contracttwin.precedence import unparsed_amendment_text
+from contracttwin.textutil import trailing_number_words
 from contracttwin.price_scenario import (
     _NAMED_PRODUCT,
     _NEXT_SECTION,
@@ -891,7 +892,7 @@ def _eligible_firm_period(
         if _NCNR_PURCHASE.search(quote) or _NCNR_PURCHASE_DEADLINE.search(quote):
             shape_rejected = True
             continue
-        if _FIRM_PERIOD_MENTION.search(quote):
+        if _FIRM_PERIOD_MENTION.search(quote) or re.search(r"\bNCNR\s+commitment\b", quote, re.I):
             if sku is None and named:
                 # Product-scoped unsupported Firm Period waits for the SKU-aware
                 # pass so another product's wording cannot block existence.
@@ -1624,7 +1625,7 @@ def _eligible_standard_materials_clause(
         if not (
             _STANDARD_MATERIALS_LIABILITY_MENTION.search(text)
             or _STANDARD_MATERIALS_EXCLUSION_MENTION.search(text)
-            or re.search(r"\b(?:liabilit(?:y|ies)|waiv(?:e|ed|es|er)|approval|consent|reimburs\w*|exclu\w*|subject\s+to|unless|except)\b", text, re.I)
+            or re.search(r"\b(?:liabilit(?:y|ies)|waiv(?:e|ed|es|er)|approval|approved|consent|reimburs\w*|exclu\w*|subject\s+to|unless|except)\b", text, re.I)
         ):
             continue
         candidates.append((section, text))
@@ -1674,7 +1675,11 @@ def _eligible_standard_materials_clause(
         )
     # The allowlist regex is end-anchored, so extra notice/approval conditions,
     # other reference dates, and week/month windows already fail the shape match.
-    return section, _standard_materials_window_days(match), ""
+    days = _standard_materials_window_days(match)
+    label = match.group("label")
+    if label and trailing_number_words(label) != days:
+        return None, None, "The written standard-materials window cannot be verified against the digits."
+    return section, days, ""
 
 
 def _ncnr_purchase_citation(analysis: AgreementAnalysis) -> ForecastScenarioCitation | None:
