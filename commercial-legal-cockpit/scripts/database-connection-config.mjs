@@ -23,6 +23,10 @@ export function verifiedDatabaseConnectionConfig(connectionString,applicationNam
   return {connectionString,application_name:applicationName,options:SAFE_DATABASE_STARTUP_OPTIONS,enableChannelBinding:true};
 }
 
+// public_objects_trusted exempts only direct extension members (pg_depend deptype
+// 'e'). Trusted extensions such as pgcrypto are installed by the database owner,
+// but their member functions belong to the provider's bootstrap superuser (on Neon,
+// cloud_admin). Every other foreign-owned public relation or routine still fails.
 export async function assertTrustedMigrationTarget(client){
   const evidence=(await client.query(`
     select
@@ -41,9 +45,25 @@ export async function assertTrustedMigrationTarget(client){
       not exists(
         select 1 from pg_catalog.pg_class c join pg_catalog.pg_namespace cn on cn.oid=c.relnamespace
          where cn.nspname OPERATOR(pg_catalog.=) 'public' and c.relowner OPERATOR(pg_catalog.<>) d.datdba
+           and not exists(
+             select 1 from pg_catalog.pg_depend dep
+              where dep.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+                and dep.objid OPERATOR(pg_catalog.=) c.oid
+                and dep.objsubid OPERATOR(pg_catalog.=) 0
+                and dep.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
+                and dep.deptype OPERATOR(pg_catalog.=) 'e'
+           )
       ) and not exists(
         select 1 from pg_catalog.pg_proc p join pg_catalog.pg_namespace pn on pn.oid=p.pronamespace
          where pn.nspname OPERATOR(pg_catalog.=) 'public' and p.proowner OPERATOR(pg_catalog.<>) d.datdba
+           and not exists(
+             select 1 from pg_catalog.pg_depend dep
+              where dep.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+                and dep.objid OPERATOR(pg_catalog.=) p.oid
+                and dep.objsubid OPERATOR(pg_catalog.=) 0
+                and dep.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
+                and dep.deptype OPERATOR(pg_catalog.=) 'e'
+           )
       ) public_objects_trusted,
       pg_catalog.current_schema() OPERATOR(pg_catalog.=) 'public' public_is_creation_schema,
       not exists(
