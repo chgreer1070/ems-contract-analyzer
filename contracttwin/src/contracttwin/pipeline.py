@@ -42,7 +42,24 @@ class AnalysisRequest:
     typed_quarter_end: str | None = None
 
 
+@dataclass(frozen=True)
+class OperativeClause:
+    """Full text of one operative section, for matching in memory. Not part of a saved reading."""
+
+    section: str
+    clause_id: str
+    document_id: str
+    document_name: str
+    text: str
+    # Set only when an amendment changed the section word by word: the instruction and the lines it changed.
+    sources: tuple[Citation, ...] = ()
+
+
 def analyze(request: AnalysisRequest) -> AgreementAnalysis:
+    return analyze_with_clauses(request)[0]
+
+
+def analyze_with_clauses(request: AnalysisRequest) -> tuple[AgreementAnalysis, list[OperativeClause]]:
     base_text = _guard_text(request.base_text, request.base_name)
     _check_date(request.base_manifest_effective_date, request.base_name)
     amendment_filenames = request.amendment_filenames or [None] * len(request.amendments)
@@ -115,7 +132,7 @@ def analyze(request: AnalysisRequest) -> AgreementAnalysis:
     if not any(fact.operative and fact.domain == "excess_and_obsolete" for fact in labeled):
         warnings.append("No operative excess-and-obsolete term was found.")
 
-    return AgreementAnalysis(
+    analysis = AgreementAnalysis(
         analysis_id=_analysis_id(documents, extractor_name, typed_quarter_end=request.typed_quarter_end),
         engine_version=ENGINE_VERSION,
         extractor=extractor_name,
@@ -137,6 +154,7 @@ def analyze(request: AnalysisRequest) -> AgreementAnalysis:
             for document_id, name, section, quote in ledger.standard_materials_holds
         ],
     )
+    return analysis, _operative_clauses(ledger)
 
 
 def _merge_extractor(
@@ -206,9 +224,13 @@ def _clauses(ledger: Ledger, by_id: dict[str, tuple[str, str]]) -> list[ClauseRe
     return records
 
 
+def _clause_id(version: SectionVersion) -> str:
+    return stable_id("clause", version.number, version.document_id, version.text[:80], str(version.operative))
+
+
 def _clause(version: SectionVersion, survives: bool) -> ClauseRecord:
     return ClauseRecord(
-        id=stable_id("clause", version.number, version.document_id, version.text[:80], str(version.operative)),
+        id=_clause_id(version),
         section=version.number,
         title=version.title,
         operative=version.operative,
@@ -301,6 +323,34 @@ def _operative_sections(ledger: Ledger) -> list[SectionSource]:
                     )
                 )
     return sources
+
+
+def _operative_clauses(ledger: Ledger) -> list[OperativeClause]:
+    versions = [ledger.preamble] if ledger.preamble is not None else []
+    for number in _section_order(ledger):
+        versions.extend(ledger.versions[number])
+    return [
+        OperativeClause(
+            section=version.number,
+            clause_id=_clause_id(version),
+            document_id=version.document_id,
+            document_name=version.document_name,
+            text=version.text,
+            sources=_line_citations(version),
+        )
+        for version in versions
+        if version.operative
+    ]
+
+
+def _line_citations(version: SectionVersion) -> tuple[Citation, ...]:
+    """Verbatim sources of a section changed word by word, each listed once."""
+
+    unique = dict.fromkeys(source for line in version.line_sources or [] for source in line if source[3].strip())
+    return tuple(
+        Citation(document_id=document_id, document_name=name, section=section, quote=line)
+        for document_id, name, section, line in unique
+    )
 
 
 def _section_order(ledger: Ledger) -> list[str]:
