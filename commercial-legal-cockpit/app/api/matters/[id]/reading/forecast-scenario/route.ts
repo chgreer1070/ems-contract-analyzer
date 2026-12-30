@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { get } from "@vercel/blob";
 import { extractDocument } from "@/lib/documentExtraction";
 import { accessErrorResponse, requireMatterAccess } from "@/lib/access";
-import { ContractTwinRequestError, runForecastScenario } from "@/lib/contracttwinCoreClient";
+import {
+  ContractTwinRequestError,
+  runForecastScenario,
+  type ContractTwinClauseDetermination,
+} from "@/lib/contracttwinCoreClient";
 import { databaseConfigured, query } from "@/lib/db";
 import { extractMatterDocxOperativeText } from "@/lib/matterDocxOperativeText";
 import {
@@ -53,6 +57,32 @@ function projectScenarioCitation(
   if (!citation) return null;
   const [projected] = projectReadingCitations([citation], documents);
   return projected ?? null;
+}
+
+function projectWithheldDeterminations(
+  determinations: ContractTwinClauseDetermination[],
+  documents: Array<{ id: string; filename: string; serviceName: string }>,
+) {
+  return determinations
+    .filter((item) => item.outcome === "withheld")
+    .map((item) => ({
+      determination: item.determination,
+      reasonCode: item.reason_code,
+      reason: item.reason,
+      blockedBy: item.blocked_by,
+      citations: item.evidence.map((evidence) => {
+        const [projected] = projectReadingCitations([evidence], documents);
+        return {
+          quote: evidence.quote,
+          section: evidence.section,
+          originalFilename: projected.originalFilename,
+          sourceDocumentId: projected.sourceDocumentId,
+          start: evidence.start,
+          end: evidence.end,
+          locationNote: evidence.location_note ?? null,
+        };
+      }),
+    }));
 }
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -204,6 +234,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         priceCitation: projectScenarioCitation(scenario.price_citation, reading.documents),
         eoCitation: projectScenarioCitation(scenario.eo_citation, reading.documents),
         standardMaterialsCitation: projectScenarioCitation(scenario.standard_materials_citation, reading.documents),
+        registryVersion: scenario.registry_version ?? null,
+        withheldDeterminations: projectWithheldDeterminations(scenario.clause_determinations ?? [], reading.documents),
         assumptionLabel: scenario.assumption_label,
         scenarioNote: scenario.scenario_note,
         noticePointer: scenario.notice_pointer,

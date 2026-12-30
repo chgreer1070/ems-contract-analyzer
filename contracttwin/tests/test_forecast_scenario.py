@@ -479,7 +479,7 @@ def test_ct05_eo_within_flexibility_clause_does_not_value_inventory() -> None:
     assert result.determination == "supported"
     assert result.status == "Exceeds stated flexibility"
     assert result.forecast_revenue_removed == "USD 37,200.00"
-    assert result.eo_trigger_met is False
+    assert result.eo_trigger_met is None
     assert result.combined_eo_value is None
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
@@ -505,7 +505,7 @@ def test_ct05_eo_prior_written_approval_is_conditional() -> None:
     assert result.determination == "supported"
     assert result.status == "Exceeds stated flexibility"
     assert result.forecast_revenue_removed == "USD 37,200.00"
-    assert result.eo_trigger_met is False
+    assert result.eo_trigger_met is None
     assert result.combined_eo_value is None
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
@@ -578,7 +578,7 @@ def test_ct05_unapplied_eo_amendment_withholds_inventory_value() -> None:
     assert result.status == "Exceeds stated flexibility"
     assert result.allowed_reduction_units == "2000"
     assert result.forecast_revenue_removed == "USD 37,200.00"
-    assert result.eo_trigger_met is False
+    assert result.eo_trigger_met is None
     assert result.combined_eo_value is None
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
@@ -625,7 +625,7 @@ def test_ct05_negated_eo_liability_withholds_inventory_value() -> None:
     assert result.determination == "supported"
     assert result.status == "Exceeds stated flexibility"
     assert result.forecast_revenue_removed == "USD 37,200.00"
-    assert result.eo_trigger_met is False
+    assert result.eo_trigger_met is None
     assert result.combined_eo_value is None
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
@@ -651,7 +651,7 @@ def test_ct05_product_scoped_eo_does_not_apply_to_other_sku() -> None:
     assert result.status == "Exceeds stated flexibility"
     assert result.allowed_reduction_units == "2000"
     assert result.forecast_revenue_removed == "USD 37,200.00"
-    assert result.eo_trigger_met is False
+    assert result.eo_trigger_met is None
     assert result.combined_eo_value is None
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
@@ -760,7 +760,7 @@ def test_ct05_swapped_eo_valuation_bases_withhold_inventory_value() -> None:
     assert result.determination == "supported"
     assert result.status == "Exceeds stated flexibility"
     assert result.forecast_revenue_removed == "USD 37,200.00"
-    assert result.eo_trigger_met is False
+    assert result.eo_trigger_met is None
     assert result.combined_eo_value is None
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
@@ -791,7 +791,7 @@ def test_ct05_replacement_eo_heading_reads_amendment_body_not_base() -> None:
     assert result.determination == "supported"
     assert result.status == "Exceeds stated flexibility"
     assert result.forecast_revenue_removed == "USD 37,200.00"
-    assert result.eo_trigger_met is False
+    assert result.eo_trigger_met is None
     assert result.combined_eo_value is None
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
@@ -978,7 +978,7 @@ def test_ct05_manufacturer_liable_eo_withholds_inventory_value() -> None:
     assert result.determination == "supported"
     assert result.status == "Exceeds stated flexibility"
     assert result.forecast_revenue_removed == "USD 37,200.00"
-    assert result.eo_trigger_met is False
+    assert result.eo_trigger_met is None
     assert result.combined_eo_value is None
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None
@@ -1086,7 +1086,7 @@ def test_ct05_eo_citing_different_flexibility_section_withholds_inventory_value(
     assert result.allowed_reduction_units == "2000"
     assert result.reduction_beyond_flexibility == "1000"
     assert result.forecast_revenue_removed == "USD 37,200.00"
-    assert result.eo_trigger_met is False
+    assert result.eo_trigger_met is None
     assert result.combined_eo_value is None
     assert result.unique_materials_value is None
     assert result.finished_goods_value is None

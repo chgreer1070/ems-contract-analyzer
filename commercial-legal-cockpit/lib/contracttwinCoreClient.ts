@@ -299,6 +299,54 @@ export type ContractTwinForecastScenarioRequest = ContractTwinAgreementRequest &
   purchase_to_demand_days?: string | number | null;
 };
 
+export type ContractTwinClauseReasonCode =
+  | "UNSUPPORTED_SHAPE"
+  | "AMBIGUOUS_SHAPE"
+  | "UNRESOLVED_REFERENCE"
+  | "INVALID_ROLE"
+  | "BASELINE_MISMATCH"
+  | "LIABILITY_LIMIT"
+  | "AMENDMENT_NOT_APPLIED"
+  | "AMBIGUOUS_CITATION";
+
+export type ContractTwinSourceSpan = { document_id: string; start: number; end: number; text: string };
+
+export type ContractTwinClauseDetermination = {
+  determination:
+    | "firm_period_duration"
+    | "forecast_reduction_flexibility"
+    | "eo_inventory_valuation"
+    | "standard_materials_window"
+    // Reported only when the price was withheld.
+    | "unit_price";
+  outcome: "supported" | "withheld" | "not_evaluated";
+  value: string | null;
+  unit: string | null;
+  reason_code: ContractTwinClauseReasonCode | null;
+  reason: string | null;
+  blocked_by: ContractTwinClauseDetermination["determination"][];
+  evidence: Array<
+    ContractTwinCitation & {
+      document_sha256: string;
+      clause_id: string | null;
+      start: number | null;
+      end: number | null;
+      // Why there are no offsets. Absent when the reading service predates it.
+      location_note?: string | null;
+      use: "controlling" | "context" | "withheld";
+      shape_id: string | null;
+      shape_version: number | null;
+      roles: Array<{
+        role: string;
+        text: string;
+        start: number | null;
+        end: number | null;
+        spans: ContractTwinSourceSpan[];
+      }>;
+    }
+  >;
+};
+
 export type ContractTwinForecastScenarioResult = {
   determination: "supported" | "cannot_be_determined";
   status: "Within stated flexibility" | "Exceeds stated flexibility" | null;
@@ -319,6 +367,7 @@ export type ContractTwinForecastScenarioResult = {
   unique_materials_value: string | null;
   finished_goods_value: string | null;
   combined_eo_value: string | null;
+  // null means unknown (the E&O clause was withheld), never "not met".
   eo_trigger_met: boolean | null;
   eo_trigger_note: string | null;
   standard_materials_note: string | null;
@@ -340,6 +389,9 @@ export type ContractTwinForecastScenarioResult = {
   assumption_label: string;
   scenario_note: string;
   notice_pointer: string;
+  // Absent when the reading service predates the clause registry.
+  registry_version?: string;
+  clause_determinations?: ContractTwinClauseDetermination[];
   reliance_record: false;
   approval: false;
 };

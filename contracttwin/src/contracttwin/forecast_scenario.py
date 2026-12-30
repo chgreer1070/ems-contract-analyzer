@@ -17,6 +17,7 @@ from contracttwin.clause_registry import (
     EO,
     FIRM,
     FLEX,
+    NOT_LOCATED,
     REGISTRY_VERSION,
     SM,
     ClauseDetermination,
@@ -24,9 +25,14 @@ from contracttwin.clause_registry import (
     DeterminationName,
     Finding,
     Reading,
+    ReasonCode,
     amendment_evidence,
     clauses_from,
     document_evidence,
+    limit_sections,
+    limits_liability,
+    locate,
+    price_text_evidence,
     read_piece,
     resolve,
     term_evidence,
@@ -35,12 +41,13 @@ from contracttwin.clause_registry import (
 from contracttwin.models import AgreementAnalysis, Citation, Fact
 from contracttwin.pipeline import AnalysisRequest, OperativeClause, analyze_with_clauses
 from contracttwin.precedence import text_blocks, unparsed_amendment_text
+from contracttwin.textutil import normalize_newlines
 from contracttwin.price_scenario import (
     _citation as _price_citation,
-    _eligible_unit_price,
     _format_revenue,
     _sku_appears_in_texts,
     _unapplied_pricing_schedule_reason,
+    read_unit_price,
 )
 
 ASSUMPTION_HEADING = 'Assumption — "Your inputs, not from the contract"'
@@ -114,6 +121,11 @@ class ForecastScenarioCitation(BaseModel):
     document_name: str
     section: str | None = None
     quote: str
+    # Offsets into the document with newlines normalized to LF. When the quote cannot be
+    # tied to one place, there are none and ``location_note`` says so.
+    start: int | None = None
+    end: int | None = None
+    location_note: str | None = None
 
 
 class ForecastScenarioResult(BaseModel):
@@ -140,6 +152,7 @@ class ForecastScenarioResult(BaseModel):
     unique_materials_value: str | None = None
     finished_goods_value: str | None = None
     combined_eo_value: str | None = None
+    # None means unknown: the E&O clause was withheld or never reached. It is not "not met".
     eo_trigger_met: bool | None = None
     eo_trigger_note: str | None = None
     standard_materials_note: str | None = None
@@ -287,7 +300,7 @@ def evaluate_forecast_scenario(
     firm_days = int(firm.value)
     flex_citation = _finding_citation(flex)
     firm_citation = _finding_citation(firm)
-    ncnr_citation = _ncnr_purchase_citation(analysis)
+    ncnr_citation = _located(_ncnr_purchase_citation(analysis), analysis, texts, readings)
 
     if timing == "inside_firm_period":
         reason = (
@@ -341,10 +354,11 @@ def evaluate_forecast_scenario(
         "ncnr_purchase_citation": ncnr_citation,
     }
 
-    price_fact, price_reason = _try_unit_price(analysis, sku, texts)
+    price_fact, price_citation, price_hold = _try_unit_price(analysis, sku, texts, readings)
     unit_price: Decimal | None = None
     if price_fact is None:
-        update["price_withheld_reason"] = price_reason
+        assert price_hold is not None
+        update["price_withheld_reason"] = price_hold.reason
     else:
         unit_price = Decimal(str(price_fact.attributes["unit_price"]))
         update["contract_unit_price"] = (
@@ -352,7 +366,7 @@ def evaluate_forecast_scenario(
             if unit_price == Decimal(str(price_fact.attributes["unit_price"]))
             else f"USD {unit_price}"
         )
-        update["price_citation"] = _scenario_citation_from_price(_price_citation(price_fact))
+        update["price_citation"] = price_citation
         revenue_removed = (reduction * unit_price).quantize(_REVENUE_SCALE, rounding=ROUND_HALF_UP)
         beyond_revenue = (beyond * unit_price).quantize(_REVENUE_SCALE, rounding=ROUND_HALF_UP)
         update["forecast_revenue_removed"] = _format_revenue(revenue_removed)
@@ -360,48 +374,52 @@ def evaluate_forecast_scenario(
 
     eo = _eo_finding(analysis, texts, readings, sku=sku, flexibility_sections=flex.sections)
     standard = _standard_materials_finding(analysis, texts, readings, sku=sku)
-    update["clause_determinations"] = [finding.report() for finding in (firm, flex, eo, standard)]
+    update["clause_determinations"] = [
+        *(finding.report() for finding in (firm, flex, eo, standard)),
+        *([price_hold] if price_hold is not None else []),
+    ]
 
-    if status == "Within stated flexibility":
+    if not eo.supported:
+        # A clause that cannot be read has an unknown trigger, whatever the reduction is.
+        update["eo_withheld_reason"] = eo.reason
+        update["eo_trigger_note"] = (
+            "Whether the E&O trigger is met cannot be determined because the E&O clause was withheld."
+        )
+    elif status == "Within stated flexibility":
         update["eo_trigger_met"] = False
         update["eo_trigger_note"] = (
             "The cited E&O trigger is not met by this reduction because the reduction "
             "is within the stated flexibility. Inventory is not valued under that clause "
             "for this scenario."
         )
-        if eo.supported:
-            update["eo_citation"] = _finding_citation(eo)
+        update["eo_citation"] = _finding_citation(eo)
         # Never value inventory under Section 4.1 when within flexibility.
         # Never say the customer owes nothing.
     else:
-        if not eo.supported:
-            update["eo_withheld_reason"] = eo.reason
-            update["eo_trigger_met"] = False
-        else:
-            update["eo_trigger_met"] = True
-            update["eo_citation"] = _finding_citation(eo)
-            if unique_supplied:
-                assert unique_cost is not None
-                update["unique_materials_value"] = _format_revenue(unique_cost)
-            if finished_supplied:
-                assert finished_goods is not None
-                if unit_price is None:
-                    # Keep the unit split; withhold finished-goods dollars with the price reason.
-                    update["eo_withheld_reason"] = (
-                        update.get("price_withheld_reason")
-                        or "Finished goods cannot be valued without an eligible USD unit price."
-                    )
-                else:
-                    finished_value = (Decimal(finished_goods) * unit_price).quantize(
+        update["eo_trigger_met"] = True
+        update["eo_citation"] = _finding_citation(eo)
+        if unique_supplied:
+            assert unique_cost is not None
+            update["unique_materials_value"] = _format_revenue(unique_cost)
+        if finished_supplied:
+            assert finished_goods is not None
+            if unit_price is None:
+                # Keep the unit split; withhold finished-goods dollars with the price reason.
+                update["eo_withheld_reason"] = (
+                    update.get("price_withheld_reason")
+                    or "Finished goods cannot be valued without an eligible USD unit price."
+                )
+            else:
+                finished_value = (Decimal(finished_goods) * unit_price).quantize(
+                    _REVENUE_SCALE, rounding=ROUND_HALF_UP
+                )
+                update["finished_goods_value"] = _format_revenue(finished_value)
+                if unique_supplied:
+                    assert unique_cost is not None
+                    combined = (unique_cost + finished_value).quantize(
                         _REVENUE_SCALE, rounding=ROUND_HALF_UP
                     )
-                    update["finished_goods_value"] = _format_revenue(finished_value)
-                    if unique_supplied:
-                        assert unique_cost is not None
-                        combined = (unique_cost + finished_value).quantize(
-                            _REVENUE_SCALE, rounding=ROUND_HALF_UP
-                        )
-                        update["combined_eo_value"] = _format_revenue(combined)
+                    update["combined_eo_value"] = _format_revenue(combined)
 
     # Standard-materials value is never folded into unique/finished/combined E&O or
     # forecast revenue. It does not depend on unit price.
@@ -440,7 +458,26 @@ def _citation_from_evidence(evidence: list[ClauseEvidence]) -> ForecastScenarioC
         document_name=first.document_name,
         section=first.section,
         quote=first.quote,
+        start=first.start,
+        end=first.end,
+        location_note=first.location_note,
     )
+
+
+def _located(
+    citation: ForecastScenarioCitation | None,
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+    readings: list[Reading],
+) -> ForecastScenarioCitation | None:
+    """Add offsets to a citation read outside the clause registry, or say why there are none."""
+
+    if citation is None:
+        return None
+    start = locate(analysis, document_texts, readings, citation.document_id, citation.section, citation.quote)
+    if start is None:
+        return citation.model_copy(update={"location_note": NOT_LOCATED})
+    return citation.model_copy(update={"start": start, "end": start + len(citation.quote)})
 
 
 def _finding_citation(finding: Finding) -> ForecastScenarioCitation | None:
@@ -458,7 +495,7 @@ def _not_applied(
 
     return Finding(
         name,
-        code="UNSUPPORTED_SHAPE",
+        code="AMENDMENT_NOT_APPLIED",
         reason=reason,
         evidence=amendment_evidence(analysis, document_texts, warning),
     )
@@ -517,6 +554,8 @@ def _eo_finding(
     flexibility_sections: set[str],
 ) -> Finding:
     stale = _unapplied_eo_reason(analysis.warnings, topic_sections(EO, readings))
+    if stale is None:
+        stale = _unapplied_limit_reason(EO, analysis, document_texts, readings)
     if stale is not None:
         return _not_applied(EO, *stale, analysis, document_texts)
     return resolve(EO, readings, sku=sku, flexibility_sections=flexibility_sections)
@@ -525,7 +564,7 @@ def _eo_finding(
 def _unapplied_standard_materials_from_amendment_text(
     analysis: AgreementAnalysis,
     document_texts: list[str],
-) -> tuple[str, ForecastScenarioCitation] | None:
+) -> tuple[str, list[ClauseEvidence]] | None:
     """Withhold SM when an unapplied amendment's source text touches §4.2 / SM."""
 
     texts_by_id = _document_texts_by_id(analysis, document_texts)
@@ -538,7 +577,7 @@ def _unapplied_standard_materials_from_amendment_text(
         )
         if not unapplied:
             continue
-        text = texts_by_id.get(document.document_id, "")
+        text = normalize_newlines(texts_by_id.get(document.document_id, ""))
         # The ledger records specific failed substitutions/schedule changes separately.
         # Only inspect unmapped material, not a successfully applied replacement
         # that happens to share a document with an unrelated unread instruction.
@@ -546,14 +585,14 @@ def _unapplied_standard_materials_from_amendment_text(
             if not _STANDARD_MATERIALS_CHANGE.search(block):
                 continue
             # Masking keeps line breaks, so the same lines of the source are the quote.
-            lines = text.split("\n")[index : index + block.count("\n") + 1]
+            source = text.split("\n")
+            quote = "\n".join(source[index : index + block.count("\n") + 1])
             return (
                 "An amendment that changes Section 4.2 or the standard-materials clause "
                 "was not applied, so standard materials cannot be valued.",
-                ForecastScenarioCitation(
-                    document_id=document.document_id,
-                    document_name=document.name,
-                    quote="\n".join(lines),
+                document_evidence(
+                    analysis, document_texts, document.document_id, document.name, None, quote,
+                    start=sum(len(line) + 1 for line in source[:index]),
                 ),
             )
     return None
@@ -630,14 +669,15 @@ def _standard_materials_finding(
 
     if analysis.standard_materials_holds:
         hold = analysis.standard_materials_holds[0]
+        in_base = any(d.document_id == hold.document_id and d.role == "base" for d in analysis.documents)
         return Finding(
             SM,
-            code="UNSUPPORTED_SHAPE",
+            code="UNSUPPORTED_SHAPE" if in_base else "AMENDMENT_NOT_APPLIED",
             reason=f"{hold.document_name} has a clause that changes the treatment of standard materials and was not "
             "applied to the purchase window, so standard materials cannot be valued until the cited clause is reviewed.",
-            evidence=[
-                document_evidence(analysis, document_texts, hold.document_id, hold.document_name, hold.section, hold.quote)
-            ],
+            evidence=document_evidence(
+                analysis, document_texts, hold.document_id, hold.document_name, hold.section, hold.quote
+            ),
         )
     stale = _unapplied_section_reason(
         analysis.warnings,
@@ -660,17 +700,11 @@ def _standard_materials_finding(
     # amendment's own text so a Section 4.2 / standard-materials change still withholds.
     unread = _unapplied_standard_materials_from_amendment_text(analysis, document_texts)
     if unread is not None:
-        reason, cited = unread
-        return Finding(
-            SM,
-            code="UNSUPPORTED_SHAPE",
-            reason=reason,
-            evidence=[
-                document_evidence(
-                    analysis, document_texts, cited.document_id, cited.document_name, cited.section, cited.quote
-                )
-            ],
-        )
+        reason, evidence = unread
+        return Finding(SM, code="AMENDMENT_NOT_APPLIED", reason=reason, evidence=evidence)
+    limit = _unapplied_limit_reason(SM, analysis, document_texts, readings)
+    if limit is not None:
+        return _not_applied(SM, *limit, analysis, document_texts)
     return resolve(SM, readings, sku=sku)
 
 
@@ -714,6 +748,22 @@ def _unapplied_section_reason(
     return None
 
 
+def _unapplied_limit_reason(
+    name: DeterminationName, analysis: AgreementAnalysis, document_texts: list[str], readings: list[Reading]
+) -> tuple[str, str] | None:
+    """An instruction that states a liability limit, or changes a section that has one, and was not applied."""
+
+    outcome = "E&O inventory value cannot be determined" if name == EO else "standard materials cannot be valued"
+    for warning in analysis.warnings:
+        if _UNAPPLIED_AMENDMENT.search(warning) and any(
+            limits_liability(name, item.quote, readings) for item in amendment_evidence(analysis, document_texts, warning)
+        ):
+            return f"An amendment that may limit Customer's liability was not applied, so {outcome}.", warning
+    return _unapplied_section_reason(
+        analysis.warnings, limit_sections(name, readings), label="a liability limit", outcome=outcome
+    )
+
+
 def _unapplied_flexibility_reason(warnings: list[str]) -> tuple[str, str] | None:
     for warning in warnings:
         if _UNAPPLIED_SCHEDULE.search(warning) and (
@@ -755,27 +805,47 @@ def _try_unit_price(
     analysis: AgreementAnalysis,
     sku: str,
     document_texts: list[str],
-) -> tuple[Fact | None, str]:
-    stale_price = _unapplied_pricing_schedule_reason(analysis.warnings)
-    if stale_price is not None:
-        return None, stale_price.replace(
-            "so the increase cannot be determined.",
-            "so forecast revenue removed cannot be determined.",
-        )
-    try:
-        fact, reason = _eligible_unit_price(analysis, sku, document_texts)
-    except ValueError as exc:
-        # Unknown product is a hard input error; surface it.
-        if str(exc).startswith("Unknown product:"):
-            raise
-        return None, str(exc)
-    if fact is None:
+    readings: list[Reading],
+) -> tuple[Fact | None, ForecastScenarioCitation | None, ClauseDetermination | None]:
+    """The unit price and where it sits, or a coded hold that cites the text behind it."""
+
+    def hold(code: ReasonCode, reason: str, evidence: list[ClauseEvidence]):
         # Reuse CT-04 eligibility wording, adapted to this forecast-revenue path.
-        return None, reason.replace(
-            "so the increase cannot be determined.",
-            "so forecast revenue removed cannot be determined.",
+        reason = reason.replace(
+            "so the increase cannot be determined.", "so forecast revenue removed cannot be determined."
         )
-    return fact, reason
+        return None, None, ClauseDetermination(
+            determination="unit_price", outcome="withheld", reason_code=code, reason=reason, evidence=evidence
+        )
+
+    def cite(fact: Fact) -> list[ClauseEvidence]:
+        cited = _scenario_citation_from_price(_price_citation(fact))
+        return document_evidence(
+            analysis, document_texts, cited.document_id, cited.document_name, cited.section, cited.quote,
+            start=locate(analysis, document_texts, readings, cited.document_id, cited.section, cited.quote),
+        )
+
+    for warning in analysis.warnings:
+        stale = _unapplied_pricing_schedule_reason([warning])
+        if stale is not None:
+            return hold("AMENDMENT_NOT_APPLIED", stale, amendment_evidence(analysis, document_texts, warning))
+
+    # An unknown product is a hard input error; it surfaces as ValueError.
+    reading = read_unit_price(analysis, sku, document_texts)
+    if reading.fact is None:
+        assert reading.code is not None
+        evidence = [entry for fact in reading.cited for entry in cite(fact)]
+        return hold(reading.code, reading.reason, evidence or price_text_evidence(readings, sku))
+    citation = _located(_scenario_citation_from_price(_price_citation(reading.fact)), analysis, document_texts, readings)
+    assert citation is not None
+    if citation.start is None:
+        return hold(
+            "AMBIGUOUS_CITATION",
+            "The cited unit price cannot be tied to one place in its source document, so forecast revenue removed "
+            "cannot be determined.",
+            cite(reading.fact),
+        )
+    return reading.fact, citation, None
 
 
 def _as_positive_whole_units(value: str | int | Decimal, *, label: str) -> Decimal:

@@ -145,6 +145,16 @@ _QUOTATION = re.compile(r"\"[^\"]*\"|\u201c[^\u201d]*\u201d")
 _NOT_OPERATIVE_QUOTATION = re.compile(r"\b(?:for\s+reference\s+only|for\s+example|illustrat\w*|earlier\s+draft)\b", re.IGNORECASE)
 
 
+@dataclass(frozen=True)
+class TextSpan:
+    """Characters ``start:end`` of a section's text, and where those same characters sit in a document."""
+
+    start: int
+    end: int
+    document_id: str
+    source_start: int
+
+
 @dataclass
 class SectionVersion:
     number: str
@@ -162,6 +172,8 @@ class SectionVersion:
     line_sources: list[list[tuple[str, str, str, str]]] | None = None
     # The instruction that made this version: (document_id, document_name, section, line).
     instruction: tuple[str, str, str, str] | None = None
+    # Covers all of ``text`` in order. One span unless words were substituted.
+    spans: tuple[TextSpan, ...] = ()
 
     @property
     def conformed(self) -> bool:
@@ -213,6 +225,8 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
             document_id=base.document_id,
             document_name=base.name,
             operative=True,
+            # Only line breaks can come before the preamble.
+            spans=_whole(preamble.text, base.document_id, len(base.text) - len(base.text.lstrip("\n"))),
         )
     for section in sections:
         ledger.versions.setdefault(section.number, []).append(
@@ -223,6 +237,7 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
                 document_id=base.document_id,
                 document_name=base.name,
                 operative=True,
+                spans=_whole(section.text, base.document_id, section.start),
             )
         )
 
@@ -248,12 +263,14 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
                     f"{amendment.name} was not applied. Its instructions were not a replacement this reading understands, "
                     "so the earlier text was left unchanged."
                 )
-        steps: list[tuple[int, str, object]] = [(start, "replace", (number, body)) for start, number, body in operations]
+        steps: list[tuple[int, str, object]] = [
+            (start, "replace", (number, body, body_start)) for start, number, body, body_start in operations
+        ]
         steps.extend((item.start, "substitute", item) for item in substitutions)
         steps.sort(key=lambda step: step[0])
         for start, kind, payload in steps:
             if kind == "replace":
-                number, body = payload  # type: ignore[misc]
+                number, body, body_start = payload  # type: ignore[misc]
                 if not body:
                     ledger.warnings.append(
                         f"{amendment.name} says it replaces section {number}, but the replacement text was empty."
@@ -261,7 +278,7 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
                     continue
                 if body not in amendment.text:
                     raise RuntimeError("Amendment replacement was not a verbatim slice of the amendment.")
-                _replace(ledger, number, body, amendment, start)
+                _replace(ledger, number, body, amendment, body_start)
                 applied += 1
                 continue
             reason = _substitute(ledger, payload, amendment)  # type: ignore[arg-type]
@@ -456,27 +473,28 @@ def unparsed_amendment_text(
     return "".join(chars)
 
 
-def _operations(text: str) -> list[tuple[int, str, str]]:
-    found: list[tuple[int, str, str]] = []
+def _operations(text: str) -> list[tuple[int, str, str, int]]:
+    """Each whole-section replacement: instruction offset, section, new text, and the new text's offset."""
+
+    found: list[tuple[int, str, str, int]] = []
     # "The definition of "X" in Section 1.2 is deleted and replaced with" is one instruction, not two.
     definition_ends = {match.end() for match in DEFINITION_REPLACEMENT_RE.finditer(text)}
     for match in SECTION_REPLACEMENT_RE.finditer(text):
         if match.end() in definition_ends:
             continue
-        body = _body_after(text, match.end())
-        found.append((match.start(), match.group("num"), body))
+        found.append((match.start(), match.group("num"), *_body_after(text, match.end())))
     for match in DEFINITION_REPLACEMENT_RE.finditer(text):
-        body = _body_after(text, match.end())
-        found.append((match.start(), match.group("num"), body))
+        found.append((match.start(), match.group("num"), *_body_after(text, match.end())))
     found.sort(key=lambda item: item[0])
     return found
 
 
-def _body_after(text: str, start: int) -> str:
+def _body_after(text: str, start: int) -> tuple[str, int]:
     remainder = text[start:]
     boundary = NEXT_CLAUSE_RE.search(remainder)
     end = start + boundary.start() if boundary else len(text)
-    return text[start:end].strip("\n")
+    body = text[start:end].lstrip("\n")
+    return body.rstrip("\n"), end - len(body)
 
 
 @dataclass
@@ -491,6 +509,8 @@ class _Substitution:
     every: bool
     problem: str | None = None
     instruction_end: int | None = None
+    # Offset of the new words in the amendment.
+    new_start: int | None = None
 
 
 def _substitutions(text: str) -> list[_Substitution]:
@@ -517,6 +537,9 @@ def _read_substitution(line: str, line_start: int, line_end: int) -> _Substituti
     def quoted(match: re.Match[str], name: str) -> str:
         return match.group(name) or match.group(f"{name}c")
 
+    def quoted_start(match: re.Match[str], name: str) -> int:
+        return match.start(name) if match.group(name) else match.start(f"{name}c")
+
     for pattern in (SUBSTITUTE_QUOTED_RE, REPLACE_QUOTED_RE):
         match = pattern.search(line)
         if match is not None:
@@ -530,6 +553,7 @@ def _read_substitution(line: str, line_start: int, line_end: int) -> _Substituti
                 old=quoted(match, "old"),
                 new=quoted(match, "new"),
                 every=bool(match.group("every")),
+                new_start=line_start + quoted_start(match, "new"),
             )
     plain = SUBSTITUTE_PLAIN_RE.search(line)
     if plain is not None:
@@ -546,6 +570,7 @@ def _read_substitution(line: str, line_start: int, line_end: int) -> _Substituti
                 old=parts[1].strip(),
                 new=parts[0].strip(),
                 every=bool(plain.group("every")),
+                new_start=line_start + plain.start("rest") + len(parts[0]) - len(parts[0].lstrip()),
             )
         return _Substitution(
             start=line_start + plain.start(),
@@ -581,7 +606,7 @@ def _read_substitution(line: str, line_start: int, line_end: int) -> _Substituti
 
 def _schedule_changes(
     text: str,
-    operations: list[tuple[int, str, str]],
+    operations: list[tuple[int, str, str, int]],
     substitutions: list[_Substitution],
 ) -> list[str]:
     covered = _covered_spans(text)
@@ -618,7 +643,7 @@ def _substitute(ledger: Ledger, item: _Substitution, amendment: PreparedDocument
 
     if item.problem is not None:
         return item.problem
-    assert item.old is not None and item.new is not None
+    assert item.old is not None and item.new is not None and item.new_start is not None
     number = item.number
     shown = f'"{item.line.strip()}"'
     current = [version for version in ledger.versions.get(number, []) if version.operative]
@@ -674,6 +699,7 @@ def _substitute(ledger: Ledger, item: _Substitution, amendment: PreparedDocument
             operative=True,
             line_sources=sources,
             instruction=instruction,
+            spans=_spliced(prior, item.old, item.new, amendment.document_id, item.new_start),
         )
     )
     ledger.substitutions.append(
@@ -689,6 +715,37 @@ def _substitute(ledger: Ledger, item: _Substitution, amendment: PreparedDocument
     return None
 
 
+def _whole(text: str, document_id: str, source_start: int) -> tuple[TextSpan, ...]:
+    return (TextSpan(0, len(text), document_id, source_start),)
+
+
+def cut_spans(spans: tuple[TextSpan, ...], start: int, end: int, shift: int) -> list[TextSpan]:
+    """The part of ``spans`` that covers ``start:end``, renumbered by ``shift``."""
+
+    result: list[TextSpan] = []
+    for span in spans:
+        low, high = max(start, span.start), min(end, span.end)
+        if low < high:
+            result.append(
+                TextSpan(low + shift, high + shift, span.document_id, span.source_start + low - span.start)
+            )
+    return result
+
+
+def _spliced(prior: SectionVersion, old: str, new: str, document_id: str, new_start: int) -> tuple[TextSpan, ...]:
+    """Spans after a word change: kept words keep their source, new words point into the instruction."""
+
+    result: list[TextSpan] = []
+    cursor = shift = 0
+    while (found := prior.text.find(old, cursor)) >= 0:
+        result.extend(cut_spans(prior.spans, cursor, found, shift))
+        result.append(TextSpan(found + shift, found + shift + len(new), document_id, new_start))
+        cursor = found + len(old)
+        shift += len(new) - len(old)
+    result.extend(cut_spans(prior.spans, cursor, len(prior.text), shift))
+    return tuple(result)
+
+
 def line_sources(version: SectionVersion, index: int, line: str) -> list[tuple[str, str, str, str]]:
     if version.line_sources is not None:
         return list(version.line_sources[index])
@@ -700,7 +757,7 @@ def _replace(
     number: str,
     body: str,
     amendment: PreparedDocument,
-    _start: int,
+    body_start: int,
 ) -> None:
     title = _title_from_body(number, body)
     existing = ledger.versions.get(number, [])
@@ -720,6 +777,7 @@ def _replace(
             document_id=amendment.document_id,
             document_name=amendment.name,
             operative=True,
+            spans=_whole(body, amendment.document_id, body_start),
         )
     )
 
