@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from contracttwin.models import AgreementAnalysis, Citation, Fact
 from contracttwin.pipeline import AnalysisRequest, analyze
-from contracttwin.precedence import unparsed_amendment_text
+from contracttwin.precedence import text_blocks, unparsed_amendment_text
 from contracttwin.textutil import trailing_number_words
 from contracttwin.price_scenario import (
     _NAMED_PRODUCT,
@@ -309,6 +309,8 @@ _STANDARD_MATERIALS_EXCLUSION_MENTION = re.compile(
     rf"\b{_STANDARD_MATERIALS_EXCLUSION_PHRASE}\b",
     re.IGNORECASE,
 )
+
+_APPROVAL_DEPENDENCY = re.compile(r"\b(?:approv\w*|authoriz\w*|consent\w*)\b", re.IGNORECASE)
 
 # Strict Firm Period duration allowlist. Extracted ncnr_days alone is not enough:
 # a post-cancellation NCNR purchase deadline also carries that attribute and must
@@ -1398,7 +1400,7 @@ def _eo_scenario_citation(
 def _unapplied_standard_materials_from_amendment_text(
     analysis: AgreementAnalysis,
     document_texts: list[str],
-) -> str | None:
+) -> tuple[str, ForecastScenarioCitation] | None:
     """Withhold SM when an unapplied amendment's source text touches §4.2 / SM."""
 
     texts_by_id = _document_texts_by_id(analysis, document_texts)
@@ -1415,10 +1417,19 @@ def _unapplied_standard_materials_from_amendment_text(
         # The ledger records specific failed substitutions/schedule changes separately.
         # Only inspect unmapped material, not a successfully applied replacement
         # that happens to share a document with an unrelated unread instruction.
-        if text and _STANDARD_MATERIALS_CHANGE.search(unparsed_amendment_text(text)):
+        for index, block in text_blocks(unparsed_amendment_text(text)):
+            if not _STANDARD_MATERIALS_CHANGE.search(block):
+                continue
+            # Masking keeps line breaks, so the same lines of the source are the quote.
+            lines = text.split("\n")[index : index + block.count("\n") + 1]
             return (
                 "An amendment that changes Section 4.2 or the standard-materials clause "
-                "was not applied, so standard materials cannot be valued."
+                "was not applied, so standard materials cannot be valued.",
+                ForecastScenarioCitation(
+                    document_id=document.document_id,
+                    document_name=document.name,
+                    quote="\n".join(lines),
+                ),
             )
     return None
 
@@ -1454,7 +1465,7 @@ def _standard_materials_result(
 ) -> dict[str, object]:
     """Build the separate standard-materials line. Never folds into other totals."""
 
-    section, window_days, reason = _eligible_standard_materials_clause(
+    section, window_days, reason, hold_citation = _eligible_standard_materials_clause(
         analysis,
         document_texts,
         sku=sku,
@@ -1514,6 +1525,7 @@ def _standard_materials_result(
                 "No operative standard-materials purchase-window clause in a supported "
                 "shape was found, so standard materials cannot be valued."
             ),
+            "standard_materials_citation": hold_citation,
         }
 
     assert standard_cost is not None and purchase_days is not None
@@ -1566,7 +1578,7 @@ def _eligible_standard_materials_clause(
     document_texts: list[str],
     *,
     sku: str | None = None,
-) -> tuple[object | None, int | None, str]:
+) -> tuple[object | None, int | None, str, ForecastScenarioCitation | None]:
     """Bind standard-materials dollars only on the Harborline §4.2 allowlist shape.
 
     Supported shape: affirmative customer liability for Excess and Obsolete
@@ -1574,9 +1586,18 @@ def _eligible_standard_materials_clause(
     date. Conditional extras, negated/supplier liability, other reference dates,
     week/month windows, product scope away from the selected SKU, a second
     operative standard-materials clause, and unapplied Section 4.2 amendments
-    all withhold.
+    all withhold. The last item cites the clause behind a hold when one is known.
     """
 
+    if analysis.standard_materials_holds:
+        hold = analysis.standard_materials_holds[0]
+        return (
+            None,
+            None,
+            f"{hold.document_name} has a clause that changes the treatment of standard materials and was not "
+            "applied to the purchase window, so standard materials cannot be valued until the cited clause is reviewed.",
+            ForecastScenarioCitation(**hold.model_dump()),
+        )
     sm_sections = {
         section.section
         for section in analysis.operative_sections
@@ -1602,12 +1623,14 @@ def _eligible_standard_materials_clause(
         # Some unapplied warnings are generic and do not name the section. Inspect
         # the unapplied amendment's own text so a §4.2 / standard-materials change
         # still withholds the standard-materials line.
-        stale = _unapplied_standard_materials_from_amendment_text(
+        unread = _unapplied_standard_materials_from_amendment_text(
             analysis,
             document_texts,
         )
+        if unread is not None:
+            return None, None, *unread
     if stale is not None:
-        return None, None, stale
+        return None, None, stale, None
 
     texts_by_id = _document_texts_by_id(analysis, document_texts)
     candidates: list[tuple[object, str]] = []
@@ -1636,13 +1659,30 @@ def _eligible_standard_materials_clause(
             None,
             "No operative standard-materials purchase-window clause was found, "
             "so standard materials cannot be valued.",
+            None,
         )
     if len(candidates) != 1:
+        others = [
+            (section, text)
+            for section, text in candidates
+            if not _SUPPORTED_STANDARD_MATERIALS.match(" ".join(text.split()))
+        ]
+        dependency = next((section for section, text in others if _APPROVAL_DEPENDENCY.search(text)), None)
+        if dependency is not None:
+            return (
+                None,
+                None,
+                f"Section {dependency.section} ties standard materials to an approval or authorization, and this "
+                "reading cannot confirm it was given, so standard materials cannot be valued.",
+                _eo_scenario_citation(dependency, analysis, document_texts),
+            )
+        named_sections = ", ".join(f"Section {section.section}" for section, _text in candidates)
         return (
             None,
             None,
-            "More than one operative standard-materials clause applies, "
+            f"More than one operative standard-materials clause applies ({named_sections}), "
             "so standard materials cannot be valued.",
+            _eo_scenario_citation((others or candidates)[-1][0], analysis, document_texts),
         )
 
     section, text = candidates[0]
@@ -1654,6 +1694,7 @@ def _eligible_standard_materials_clause(
                 None,
                 f"The cited standard-materials clause does not apply to product {sku}, "
                 "so standard materials cannot be valued.",
+                None,
             )
 
     # Collapse whitespace so a wrapped section heading + body still matches.
@@ -1665,6 +1706,7 @@ def _eligible_standard_materials_clause(
             None,
             "The cited standard-materials clause is not in a supported purchase-window "
             "shape, so standard materials cannot be valued.",
+            None,
         )
     if _NEGATED_EO_LIABILITY.search(text) or _SUPPLIER_EO_LIABILITY.search(text):
         return (
@@ -1672,14 +1714,15 @@ def _eligible_standard_materials_clause(
             None,
             "The cited standard-materials clause does not affirmatively assign customer "
             "liability, so standard materials cannot be valued.",
+            None,
         )
     # The allowlist regex is end-anchored, so extra notice/approval conditions,
     # other reference dates, and week/month windows already fail the shape match.
     days = _standard_materials_window_days(match)
     label = match.group("label")
     if label and trailing_number_words(label) != days:
-        return None, None, "The written standard-materials window cannot be verified against the digits."
-    return section, days, ""
+        return None, None, "The written standard-materials window cannot be verified against the digits.", None
+    return section, days, "", None
 
 
 def _ncnr_purchase_citation(analysis: AgreementAnalysis) -> ForecastScenarioCitation | None:

@@ -132,6 +132,10 @@ def analyze(request: AnalysisRequest) -> AgreementAnalysis:
         exposure=exposure,
         rejected=rejected,
         warnings=warnings,
+        standard_materials_holds=[
+            Citation(document_id=document_id, document_name=name, section=section, quote=quote)
+            for document_id, name, section, quote in ledger.standard_materials_holds
+        ],
     )
 
 
