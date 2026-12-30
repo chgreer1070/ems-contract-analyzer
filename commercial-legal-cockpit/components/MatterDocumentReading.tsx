@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { WithheldDeterminations, type WithheldDetermination } from "@/components/WithheldDeterminations";
 import { readingFactLabel } from "@/lib/matterDocumentReading.mjs";
 
 type StoredDocument = {
@@ -91,6 +92,7 @@ type ForecastScenarioResult = {
   priceCitation: PriceScenarioCitation | null;
   eoCitation: PriceScenarioCitation | null;
   standardMaterialsCitation: PriceScenarioCitation | null;
+  withheldDeterminations?: WithheldDetermination[];
   assumptionLabel: string;
   scenarioNote: string;
   noticePointer: string;
@@ -599,6 +601,12 @@ function ForecastReductionScenarioSection({
               {result.priceWithheldReason ? (
                 <div data-testid="forecast-scenario-price-withheld">Price dollars withheld — {result.priceWithheldReason}</div>
               ) : null}
+              <div>
+                E&O trigger:{" "}
+                <strong data-testid="forecast-scenario-eo-trigger">
+                  {result.eoTriggerMet === true ? "Met" : result.eoTriggerMet === false ? "Not met" : "Cannot be determined"}
+                </strong>
+              </div>
               {result.eoTriggerNote ? (
                 <div data-testid="forecast-scenario-eo-trigger-note">{result.eoTriggerNote}</div>
               ) : null}
@@ -642,6 +650,7 @@ function ForecastReductionScenarioSection({
               ) : null}
             </div>
           )}
+          <WithheldDeterminations items={result.withheldDeterminations ?? []} />
           {result.flexibilityCitation ? (
             <blockquote data-testid="forecast-scenario-flexibility-quote" style={{ marginTop: 8 }}>
               {result.flexibilityCitation.quote}

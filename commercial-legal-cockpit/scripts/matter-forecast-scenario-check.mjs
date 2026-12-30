@@ -172,9 +172,9 @@ const otherMatterDoc = "33333333-3333-4333-8333-333333333333";
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 const require = createRequire(import.meta.url);
-function loadTs(relativePath, mocks) {
+function loadTs(relativePath, mocks, jsx) {
   const code = ts.transpileModule(readFileSync(relativePath, "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx },
   }).outputText;
   const mod = { exports: {} };
   new Function("require", "module", "exports", code)((name) => (name in mocks ? mocks[name] : require(name)), mod, mod.exports);
@@ -347,6 +347,7 @@ mockScenario = {
   approval: false,
 };
 
+const supportedScenario = mockScenario;
 queries = [];
 const ok = await call("synthetic-matter", {
   baseDocumentId: msaId,
@@ -492,5 +493,90 @@ const projected = projectReadingCitations(
 );
 assert.equal(projected[0].originalFilename, "harborline_msa.txt");
 assert.equal(projected[0].sourceDocumentId, msaId);
+
+// Reason codes: each withheld figure reaches the browser with its code, reason, and source citation.
+const capQuote = "9.1 Limitation of Liability. Customer's aggregate liability shall not exceed USD 10,000.00.";
+const heldEvidence = {
+  document_id: "doc-base",
+  document_name: `source-${msaId}`,
+  document_sha256: "a".repeat(64),
+  clause_id: "clause-9",
+  section: "9.1",
+  quote: capQuote,
+  start: 100,
+  end: 100 + capQuote.length,
+  use: "withheld",
+  shape_id: null,
+  shape_version: null,
+  roles: [],
+};
+const determination = (name, fields) => ({
+  determination: name, outcome: "supported", value: "90", unit: "days", reason_code: null, reason: null, blocked_by: [], evidence: [], ...fields,
+});
+mockScenario = {
+  ...supportedScenario,
+  eo_trigger_met: null,
+  registry_version: "forecast-clause-registry-1.2.0",
+  clause_determinations: [
+    determination("firm_period_duration", {}),
+    determination("eo_inventory_valuation", {
+      outcome: "withheld", value: null, unit: null, reason_code: "LIABILITY_LIMIT", reason: "A liability limit in Section 9.1 may apply.", evidence: [heldEvidence],
+    }),
+    determination("standard_materials_window", {
+      outcome: "withheld", value: null, unit: null, reason_code: "UNSUPPORTED_SHAPE", reason: "This depends on a withheld term.", blocked_by: ["forecast_reduction_flexibility"],
+    }),
+    determination("unit_price", {
+      outcome: "withheld", value: null, unit: null, reason_code: "AMBIGUOUS_SHAPE", reason: "More than one price applies.",
+      evidence: [{ ...heldEvidence, section: "2.1", quote: "Two prices.", start: null, end: null, location_note: "Not in exactly one place." }],
+    }),
+  ],
+};
+const scenarioInputs = {
+  baseDocumentId: msaId, amendmentDocumentIds: [], product: "NW-100", forecastUnits: "10000", proposedReductionUnits: "3000", timing: "outside_firm_period",
+};
+const held = await call("synthetic-matter", scenarioInputs);
+assert.equal(held.status, 200);
+assert.equal(held.body.relianceRecord, false);
+assert.equal(held.body.approval, false);
+assert.equal(held.body.scenario.registryVersion, "forecast-clause-registry-1.2.0");
+assert.deepEqual(held.body.scenario.withheldDeterminations, [
+  {
+    determination: "eo_inventory_valuation",
+    reasonCode: "LIABILITY_LIMIT",
+    reason: "A liability limit in Section 9.1 may apply.",
+    blockedBy: [],
+    citations: [{ quote: capQuote, section: "9.1", originalFilename: "harborline_msa.txt", sourceDocumentId: msaId, start: 100, end: 100 + capQuote.length, locationNote: null }],
+  },
+  {
+    determination: "standard_materials_window",
+    reasonCode: "UNSUPPORTED_SHAPE",
+    reason: "This depends on a withheld term.",
+    blockedBy: ["forecast_reduction_flexibility"],
+    citations: [],
+  },
+  {
+    determination: "unit_price",
+    reasonCode: "AMBIGUOUS_SHAPE",
+    reason: "More than one price applies.",
+    blockedBy: [],
+    citations: [{ quote: "Two prices.", section: "2.1", originalFilename: "harborline_msa.txt", sourceDocumentId: msaId, start: null, end: null, locationNote: "Not in exactly one place." }],
+  },
+]);
+// An unknown E&O trigger stays null on its way to the browser. It never turns into "not met".
+assert.equal(held.body.scenario.eoTriggerMet, null);
+// A reading service that predates the clause registry has no determinations to show.
+mockScenario = supportedScenario;
+assert.deepEqual((await call("synthetic-matter", scenarioInputs)).body.scenario.withheldDeterminations, []);
+
+// The panel renders them: withheld list, code, reason, dependency, quote, and source.
+const React = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+const { WithheldDeterminations } = loadTs("components/WithheldDeterminations.tsx", {}, ts.JsxEmit.ReactJSX);
+const markup = renderToStaticMarkup(React.createElement(WithheldDeterminations, { items: held.body.scenario.withheldDeterminations }));
+for (const shown of ["LIABILITY_LIMIT", "UNSUPPORTED_SHAPE", "E&amp;O inventory value", "Standard-materials window", "Depends on: Forecast flexibility", "harborline_msa.txt", "Section 9.1", "characters 100–", "Limitation of Liability", "Unit price", "AMBIGUOUS_SHAPE", "Not in exactly one place."]) {
+  assert.ok(markup.includes(shown), `${shown} missing from ${markup}`);
+}
+assert.equal(renderToStaticMarkup(React.createElement(WithheldDeterminations, { items: [] })), "");
+assert.match(panel, /<WithheldDeterminations items=\{result\.withheldDeterminations \?\? \[\]\} \/>/);
 
 console.log("PASS matter-forecast-scenario-check");

@@ -22,10 +22,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from contracttwin.models import AgreementAnalysis
 from contracttwin.pipeline import OperativeClause
-from contracttwin.precedence import text_blocks, unparsed_amendment_text
+from contracttwin.precedence import TextSpan, cut_spans, text_blocks, unparsed_amendment_text
 from contracttwin.textutil import _NUMBER_WORDS, normalize_newlines
 
-REGISTRY_VERSION = "forecast-clause-registry-1.0.0"
+REGISTRY_VERSION = "forecast-clause-registry-1.2.0"
 
 DeterminationName = Literal[
     "firm_period_duration",
@@ -33,12 +33,17 @@ DeterminationName = Literal[
     "eo_inventory_valuation",
     "standard_materials_window",
 ]
+# "unit_price" is read outside this registry and is reported only when it is withheld.
+ReportedName = DeterminationName | Literal["unit_price"]
 ReasonCode = Literal[
     "UNSUPPORTED_SHAPE",
     "AMBIGUOUS_SHAPE",
     "UNRESOLVED_REFERENCE",
     "INVALID_ROLE",
     "BASELINE_MISMATCH",
+    "LIABILITY_LIMIT",
+    "AMENDMENT_NOT_APPLIED",
+    "AMBIGUOUS_CITATION",
 ]
 EvidenceUse = Literal["controlling", "context", "withheld"]
 
@@ -46,11 +51,26 @@ FIRM: DeterminationName = "firm_period_duration"
 FLEX: DeterminationName = "forecast_reduction_flexibility"
 EO: DeterminationName = "eo_inventory_valuation"
 SM: DeterminationName = "standard_materials_window"
+NOT_LOCATED = "This text is not in exactly one place in the document, so its position is not given."
 ALL: frozenset[str] = frozenset({FIRM, FLEX, EO, SM})
 
 
+class SourceSpan(BaseModel):
+    """Exact characters in one source document."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: str
+    start: int
+    end: int
+    text: str
+
+
 class RoleSpan(BaseModel):
-    """One semantic role. Offsets are absent when the clause was changed word by word."""
+    """One semantic role. ``spans`` joined in order is ``text``, across documents if words were changed.
+
+    ``start`` and ``end`` are set only when the whole role sits inside the cited quote.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -58,6 +78,7 @@ class RoleSpan(BaseModel):
     text: str
     start: int | None = None
     end: int | None = None
+    spans: list[SourceSpan] = Field(default_factory=list)
 
 
 class ClauseEvidence(BaseModel):
@@ -73,6 +94,8 @@ class ClauseEvidence(BaseModel):
     quote: str
     start: int | None = None
     end: int | None = None
+    # Set only when there are no offsets: why not.
+    location_note: str | None = None
     use: EvidenceUse
     shape_id: str | None = None
     shape_version: int | None = None
@@ -84,7 +107,7 @@ class ClauseDetermination(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    determination: DeterminationName
+    determination: ReportedName
     outcome: Literal["supported", "withheld", "not_evaluated"]
     value: str | None = None
     unit: str | None = None
@@ -341,6 +364,7 @@ class Piece:
     clause_id: str | None
     text: str
     sources: tuple[Source, ...]
+    spans: tuple[TextSpan, ...] = ()
     detached: bool = False
     unapplied: bool = False
 
@@ -421,10 +445,7 @@ def clauses_from(
         if index < len(document_texts)
     }
 
-    def source(document_id: str, name: str, section: str | None, quote: str, start: int | None = None) -> Source:
-        if start is None:
-            found = texts.get(document_id, "").find(quote) if quote else -1
-            start = found if found >= 0 else None
+    def source(document_id: str, name: str, section: str | None, quote: str, start: int | None) -> Source:
         record = records.get(document_id)
         return Source(document_id, name, record.sha256 if record else "", section, quote, start)
 
@@ -433,20 +454,25 @@ def clauses_from(
         text = clause.text
         cuts = [0, *[m.start() for m in _SEPARATE_CLAUSE.finditer(text) if m.start() > 0], len(text)]
         label = None if clause.section == "Preamble" else clause.section
-        whole = source(clause.document_id, clause.document_name, label, text)
+        lines_at = _line_starts(clause.spans, texts)
         for index, (start, end) in enumerate(zip(cuts, cuts[1:])):
             part = text[start:end].rstrip()
             if clause.sources:
                 # Changed word by word: cite the instruction and the lines it changed.
                 sources = tuple(
-                    source(item.document_id, item.document_name, item.section, item.quote) for item in clause.sources
+                    source(
+                        item.document_id, item.document_name, item.section, item.quote,
+                        lines_at.get((item.document_id, item.quote), only_offset(texts.get(item.document_id, ""), item.quote)),
+                    )
+                    for item in clause.sources
                 )
             else:
-                offset = None if whole.start is None else whole.start + start
+                offset = clause.spans[0].source_start + start if clause.spans else None
                 sources = (
                     source(clause.document_id, clause.document_name, label if index == 0 else None, part, offset),
                 )
-            pieces.append(Piece(clause.section, clause.clause_id, part, sources, detached=index > 0))
+            spans = tuple(cut_spans(clause.spans, start, start + len(part), -start))
+            pieces.append(Piece(clause.section, clause.clause_id, part, sources, spans, detached=index > 0))
 
     for document in analysis.documents:
         if document.role != "amendment":
@@ -459,6 +485,30 @@ def clauses_from(
             pieces.append(Piece("", None, block, (source(document.document_id, document.name, None, quote, start),),
                                 unapplied=True))
     return pieces
+
+
+def only_offset(text: str, quote: str) -> int | None:
+    """Where a quote sits, or None when it is missing or appears more than once."""
+
+    found = text.find(quote) if quote else -1
+    return found if found >= 0 and text.find(quote, found + 1) < 0 else None
+
+
+def _line_starts(spans: tuple[TextSpan, ...], texts: dict[str, str]) -> dict[tuple[str, str], int]:
+    """Offsets of the whole source lines a section's words came from."""
+
+    found: dict[tuple[str, str], int] = {}
+    for span in spans:
+        text = texts.get(span.document_id)
+        if text is None or span.source_start + span.end - span.start > len(text):
+            continue  # The text was not supplied, so there is no offset to give.
+        cursor = text.rfind("\n", 0, span.source_start) + 1
+        while cursor < span.source_start + span.end - span.start:
+            end = text.find("\n", cursor)
+            end = len(text) if end < 0 else end
+            found.setdefault((span.document_id, text[cursor:end]), cursor)
+            cursor = end + 1
+    return found
 
 
 def _role_problem(match: re.Match[str]) -> str | None:
@@ -499,20 +549,33 @@ def _evidence(reading: Reading, use: EvidenceUse) -> list[ClauseEvidence]:
     for source in piece.sources:
         roles: list[RoleSpan] = []
         if item is not None:
-            verbatim = source.quote == piece.text and source.start is not None
             for name, text in item.match.groupdict().items():
                 if text is None or name == "section":
                     continue
                 start, end = item.match.span(name)
+                spans = [
+                    SourceSpan(
+                        document_id=part.document_id, start=part.source_start,
+                        end=part.source_start + part.end - part.start, text=piece.text[part.start : part.end],
+                    )
+                    for part in cut_spans(piece.spans, start, end, 0)
+                ]
+                inside = (
+                    len(spans) == 1
+                    and source.start is not None
+                    and spans[0].document_id == source.document_id
+                    and source.start <= spans[0].start
+                    and spans[0].end <= source.start + len(source.quote)
+                )
                 roles.append(RoleSpan(
-                    role=name, text=text,
-                    start=source.start + start if verbatim else None,
-                    end=source.start + end if verbatim else None,
+                    role=name, text=text, spans=spans,
+                    start=spans[0].start if inside else None, end=spans[0].end if inside else None,
                 ))
         result.append(ClauseEvidence(
             document_id=source.document_id, document_name=source.document_name, document_sha256=source.sha256,
             clause_id=piece.clause_id, section=source.section, quote=source.quote, start=source.start,
-            end=None if source.start is None else source.start + len(source.quote), use=use,
+            end=None if source.start is None else source.start + len(source.quote),
+            location_note=NOT_LOCATED if source.start is None else None, use=use,
             shape_id=item.shape.shape_id if item else None, shape_version=item.shape.version if item else None,
             roles=roles,
         ))
@@ -545,6 +608,307 @@ _RANGE = re.compile(r"\b(?:through|to)\b|[-\u2013]", re.IGNORECASE)
 _EO_OPENING = _compile(
     _SECTION + rf"E&O Liability\. (?:For product {_SKU}, )?(?:Customer|Manufacturer) (?:shall|is)(?: not)?(?: be)? liable for "
 )
+
+
+# --- Liability limits -------------------------------------------------------------------
+# A cap, waiver, or release of liability can change what Customer owes for inventory without
+# naming inventory. So a clause that speaks to liability, or that limits payments, claims, or
+# responsibility, withholds both inventory determinations unless every such sentence is one of
+# the closed sentences below or is confined to the other inventory category. This screen never
+# supplies a value.
+
+_LIABILITY = re.compile(r"\bliab(?:le|ility|ilities)\b|\bexposure\b|\bnot\s+to\s+sue\b", re.IGNORECASE)
+_CEILING = (
+    r"\bcap(?:s|ped)?\b|\blimit(?:s|ed|ation|ations)?\b|\bexceed\w*|\bsurpass\w*|\bin\s+excess\s+of\b|\bmaximum\b|"
+    r"\b(?:more|greater)\s+than\b|\babove\b|\bat\s+most\b|\blesser\s+of\b|\bup\s+to\b|\bwaiv\w*|\breleas\w*|"
+    r"\bdischarg\w*|\bbar(?:s|red)\b"
+)
+# Each pair: what the sentence is about, and the words that would make it a limit.
+_LIMITED_TERMS = tuple(
+    (re.compile(term, re.IGNORECASE), re.compile(limit, re.IGNORECASE))
+    for term, limit in (
+        (
+            r"\bdamages\b|\bpayable\b|\bindemni\w*|\bremed(?:y|ies)\b|\brecover\w*|"
+            r"\b(?:required|obligated|obliged)\s+to\s+pay\b|\bowe[sd]?\b",
+            _CEILING + r"|\baggregate\b|\bexclu\w*|\bdisclaim\w*|\bneither\b|\bnot?\b|\bnever\b|\bsole\b|\bwithout\b",
+        ),
+        (r"\bresponsib(?:le|ility|ilities)\b", _CEILING + r"|\bnot?\b|\bneither\b|\bceas\w*|\bends?\b|\bterminat\w*|\bexpir\w*"),
+        (r"\bobligations?\b", _CEILING + r"|\bno\b|\bceas\w*|\bends?\b|\bterminat\w*|\bexpir\w*"),
+        (r"\bclaims?\b|\bbears?\b|\bpay(?:s|ments?)?\b|\bamounts?\b", _CEILING),
+    )
+)
+_LIMIT_HEADING = _compile(r"(?:Limitations? (?:of|on) Liability|Liability (?:Cap|Limit|Limitation)|Cap on Liability)[.:]?")
+# A title that says nothing by itself.
+_LIABILITY_TITLE = _compile(r"(?:E&O|Tooling|Freight) Liability\.")
+_CLAUSE_LABEL = re.compile(rf"\s*(?:(?:[A-Z]\.|\([A-Za-z0-9]+\)|{_NUMBER}\.?)(?:\s+|$))?")
+_SENTENCE_BREAK = re.compile(r"(?<!No\.)(?<!NO\.)(?<=[.;])\s+|\n[ \t]*\n")
+# Not a limit on anything: the flexibility grant's own tail, and the name of an insurance policy.
+_NOT_A_LIMIT = re.compile(r"\bwithout\s+creating\s+NCNR\s+liability\b|\bliability\s+insurance\b", re.IGNORECASE)
+_REFERENCE_QUOTATION = _compile(
+    r'For reference only, (?:an|the) earlier draft read (?:"[^"]*"|\u201c[^\u201d]*\u201d)\.?'
+)
+_MONEY = r"(?:USD |US\$|\$)[0-9][0-9,]*(?:\.[0-9]{2})?"
+_CAPPED = rf"(?:(?:shall|will) not exceed|(?:is|shall be) (?:limited to|capped at)) {_MONEY}(?: in the aggregate)?"
+_HOW_MUCH = r"(?:(?:total|maximum|aggregate|cumulative|entire) )*"
+_UNDER = r"(?: to Customer)?(?: (?:under|arising under|arising out of) this Agreement)?"
+_DAMAGE_KIND = r"(?:indirect|incidental|special|consequential|punitive|exemplary)"
+_UNRELATED_LIMITS = tuple(
+    _compile(grammar + r"[.;]?")
+    for grammar in (
+        # Only Manufacturer's own liability.
+        rf"Manufacturer's {_HOW_MUCH}liability{_UNDER} {_CAPPED}",
+        rf"In no event shall Manufacturer's {_HOW_MUCH}liability{_UNDER} exceed {_MONEY}",
+        rf"(?:Manufacturer shall not|In no event shall Manufacturer) be liable(?: to Customer)? for (?:any )?"
+        rf"{_DAMAGE_KIND}(?:(?:, (?:or |and )?| or | and ){_DAMAGE_KIND})* damages",
+        # Liability for one named subject that is not inventory.
+        rf"(?:Customer(?:'s)? )?{_HOW_MUCH}liability for (?:tooling|freight|warranty claims|breach of confidentiality) "
+        rf"(?:is (?:hereby )?waived|{_CAPPED}|is subject to (?:Customer's )?prior written approval)",
+        r"This waiver does not apply to standard materials",
+    )
+)
+# Beside an unrelated limit, any of these may carry that limit to Customer or to inventory.
+_CARRIES_ON = r"\b(?:same|also|likewise|each|either|both|neither)\b"
+_CARRIES_A_LIMIT = re.compile(
+    _CARRIES_ON + r"|\b(?:cap\w*|limit\w*|waiv\w*|this|such|it|customer|part(?:y|ies)|mutual\w*|reciprocal\w*)\b",
+    re.IGNORECASE,
+)
+_EXTENDS_CLAUSE = re.compile(_CARRIES_ON, re.IGNORECASE)
+_INVENTORY = {
+    SM: r"(?:standard|commodity)[\s-]+materials?",
+    EO: r"(?:unique\s+(?:materials?|components?)|finished\s+goods?)",
+}
+_ONLY_FOR = {
+    name: re.compile(
+        rf"\bliab(?:le|ility)\s+for\s+(?:excess\s+and\s+obsolete\s+)?{noun}\b|\b{noun}\s+liability\b|\A{noun}\b", re.IGNORECASE
+    )
+    for name, noun in _INVENTORY.items()
+}
+# "Only standard materials approved in writing are eligible." A sentence about one category from its first word.
+_OPENS_WITH = {name: re.compile(rf"(?:only\s+)?{noun}\b", re.IGNORECASE) for name, noun in _INVENTORY.items()}
+_INVENTORY_TITLE = {name: re.compile(rf"{noun}\.", re.IGNORECASE) for name, noun in _INVENTORY.items()}
+_AMENDS_SECTION = _compile(rf"Section (?P<section>{_NUMBER}) (?:of the Agreement )?is (?:hereby )?amended ")
+_LIABILITY_UNDER = _compile(rf"(?:Customer(?:'s)? )?liability under Section (?P<section>{_NUMBER}) ")
+_THAT_LIABILITY = _compile(r"(?:such|this) liability ")
+_REACHES_FURTHER = re.compile(
+    r"\b(?:any|all|other|else|anything|everything|agreement|total|overall|entire|maximum)\b", re.IGNORECASE
+)
+
+
+# A limit need not use any of the words above ("The aggregate shall not exceed USD 10,000.00."). So in a
+# clause that is not a registered shape, any ceiling, release, amount of money, negation, or shift of
+# inventory cost withholds too, unless the sentence is one of the closed harmless sentences below.
+_ANY_LIMIT = re.compile(
+    _CEILING + r"|\baggregate\b|\bceilings?\b|\b(?:greater|higher|larger|over|beyond)\b|\bthe\s+most\b|\bstops?\s+at\b|"
+    r"\btops?\s+out\b|\bfull\s+extent\b|\bexcus\w*|\bforgiv\w*|\breliev\w*|\babsolv\w*|\bexonerat\w*|\bharmless\b|"
+    r"\brecourse\b|\bwrit(?:e|es|ten)[\s-]+offs?\b|\bown\s+(?:cost|expense|risk)\b|\b(?:free\s+of|no|without)\s+charge\b|"
+    r"(?:\b(?:USD|EUR|GBP|CAD|MXN|CNY|JPY)|US\$|[$\u20ac\u00a3\u00a5])\s*[0-9]|\b(?:dollars|euros|pounds)\b|"
+    r"\b[0-9][0-9,.]*\s*(?:USD|EUR|GBP|CAD|MXN|CNY|JPY)\b|"
+    # Any negated or exclusive term may take a duty away, whatever the duty is called.
+    r"\bnot\b|\bno\b(?!\.\s*[0-9])|\bcannot\b|\bnone\b|\bnothing\b|\bnever\b|\bneither\b|\bnor\b|\bwithout\b|\bonly\b|\bsole(?:ly)?\b|\bexclusiv\w*|"
+    r"\bfixed\b|\brestrict\w*|\bpenalt\w*|\breimburs\w*|\bloss(?:es)?\b|\bassum(?:e|es|ed)\b|\bmade\s+whole\b|\bmake\s+whole\b|"
+    r"\b(?:unsold|unused|leftover|overages?|excess)\b",
+    re.IGNORECASE,
+)
+_ANY_LIMITED_TERMS = tuple(
+    (re.compile(term, re.IGNORECASE), re.compile(limit, re.IGNORECASE))
+    for term, limit in (
+        (
+            r"\baccountab\w*|\banswerable\b|\bcommit(?:ment|ments|ted)\b|\bcharge[sd]?\b|\bbilled\b|\bowe[sd]?\b|\bpay(?:s|able)?\b",
+            r"\bnot?\b|\bnever\b|\bnothing\b|\bnone\b|\bneither\b|\bceas\w*|\bends?\b|\bterminat\w*|\bexpir\w*",
+        ),
+        (
+            r"\binventor(?:y|ies)\b|\bsurplus\b|\bstock\b|\bmaterials?\b|\bcomponents?\b|\bgoods\b",
+            r"\bcosts?\b|\bexpenses?\b|\brisks?\b|\bcredit\w*|\brefund\w*|\babsorb\w*|\bbears?\b|\breturn(?:s|ed)?\b|\bbuy[\s-]?back\b",
+        ),
+    )
+)
+_ADJUSTMENT_CAP_TITLE = _compile(r"(?:Price )?Adjustment Cap\.")
+_HARMLESS_LIMITS = tuple(
+    _compile(grammar + r"[.;]?")
+    for grammar in (
+        rf"(?:Section {_NUMBER} (?:of the Agreement )?is amended as follows: )?the unit price(?: for {_PRODUCT})? is {_MONEY}(?: per unit)?",
+        rf"Section {_NUMBER} (?:of the Agreement )?is amended by (?:increasing|decreasing) the unit price for {_PRODUCT} "
+        rf"to {_MONEY} per unit",
+        rf"Any annual price adjustment shall not exceed {_PERCENT} of the prior unit price",
+        rf"Manufacturer may audit up to {_WORDS} \([0-9]+\) facilities in each calendar year",
+        r"The parties agree that public holidays are not excluded",
+        r"Neither party is obligated to renew this Agreement",
+        r"Neither party may assign this Agreement without (?:the other party's )?(?:prior )?written consent",
+        r"Except as amended above, the Agreement remains in full force(?: and effect)?",
+    )
+)
+
+
+def _hints_limit(sentence: str) -> bool:
+    return bool(_ANY_LIMIT.search(sentence)) or any(
+        term.search(sentence) and limit.search(sentence) for term, limit in _ANY_LIMITED_TERMS
+    )
+
+
+def _states_limit(sentence: str) -> bool:
+    return bool(_LIABILITY.search(sentence)) or any(
+        term.search(sentence) and limit.search(sentence) for term, limit in _LIMITED_TERMS
+    )
+
+
+def _sentences(text: str) -> list[str]:
+    cleaned = _NOT_A_LIMIT.sub(" ", _REFERENCE_QUOTATION.sub(" ", text))
+    sentences = (part[_CLAUSE_LABEL.match(part).end() :].strip() for part in _SENTENCE_BREAK.split(cleaned))
+    found = [sentence for sentence in sentences if sentence]
+    return found[1:] if len(found) > 1 and _LIABILITY_TITLE.fullmatch(found[0]) else found
+
+
+def _other_sections(name: str, readings: list[Reading]) -> set[str]:
+    """Sections that supply the other inventory determination."""
+
+    return {
+        item.piece.section for item in readings for match in item.matches
+        if match.shape.role == "controlling" and match.shape.determination == (EO if name == SM else SM)
+    }
+
+
+def _only_other_inventory(name: str, sentence: str, other_sections: set[str], *, inside: bool, titled: bool) -> bool:
+    """True when the one liability in this sentence is for the other inventory category."""
+
+    own_topic, other = (_EO_TOPIC, SM) if name == EO else (_SM_TOPIC, EO)
+    amends = _AMENDS_SECTION.match(sentence)
+    under = _LIABILITY_UNDER.match(sentence)
+    confined = (
+        titled
+        or (inside and _THAT_LIABILITY.match(sentence) is not None)
+        or (amends is not None and amends.group("section") in other_sections)
+        or (under is not None and under.group("section") in other_sections)
+        or _ONLY_FOR[other].search(sentence) is not None
+    )
+    stated = sentence[amends.end() :] if amends is not None else sentence
+    if not _states_limit(sentence):
+        # Found only by the wider screen, so it need not say "liability". It must open with the other category.
+        return bool(
+            _OPENS_WITH[other].match(sentence) and not own_topic.search(stated) and not _REACHES_FURTHER.search(stated)
+        )
+    return (
+        confined
+        and len(_LIABILITY.findall(stated)) == 1
+        and not own_topic.search(stated)
+        and not _REACHES_FURTHER.search(stated)
+    )
+
+
+def _registered(piece: Piece | None, readings: list[Reading]) -> bool:
+    return piece is not None and any(item.piece is piece and item.matches for item in readings)
+
+
+def _limits_in(name: str, text: str, readings: list[Reading], piece: Piece | None) -> tuple[bool, bool]:
+    """Whether the text may limit this determination, and whether it states any limit at all."""
+
+    registered = _registered(piece, readings)
+
+    other = SM if name == EO else EO
+    other_sections = _other_sections(name, readings)
+    inside = piece is not None and piece.section in other_sections
+    sentences = _sentences(text)
+    # "B. Standard Materials. Customer liability is waived." The title of a separate clause sets its scope.
+    titled = piece is not None and piece.detached and bool(sentences) and bool(
+        _INVENTORY_TITLE[other].fullmatch(sentences[0])
+    )
+    headed = unrelated = confined = harmless = False
+    rest: list[str] = []
+    for sentence in sentences:
+        if _LIMIT_HEADING.fullmatch(sentence):
+            headed = True
+        elif any(pattern.fullmatch(sentence) for pattern in _UNRELATED_LIMITS):
+            unrelated = True
+        elif _ADJUSTMENT_CAP_TITLE.fullmatch(sentence):
+            continue
+        elif any(pattern.fullmatch(sentence) for pattern in _HARMLESS_LIMITS):
+            harmless = True
+        elif not _states_limit(sentence) and (registered or not _hints_limit(sentence)):
+            rest.append(sentence)
+        # "This liability ..." after a confined sentence refers back to it.
+        elif _only_other_inventory(name, sentence, other_sections, inside=inside or confined, titled=titled):
+            confined = True
+        else:
+            return True, True
+    carried = (
+        (headed and bool(rest))
+        or (unrelated and any(_CARRIES_A_LIMIT.search(sentence) for sentence in rest))
+        or ((confined or harmless) and any(_EXTENDS_CLAUSE.search(sentence) for sentence in rest))
+    )
+    return carried, headed or unrelated or carried
+
+
+def limits_liability(name: str, text: str, readings: list[Reading], piece: Piece | None = None) -> bool:
+    """True when the text may limit what Customer owes under this inventory determination."""
+
+    return name in (EO, SM) and _limits_in(name, text, readings, piece)[0]
+
+
+def limit_sections(name: str, readings: list[Reading]) -> set[str]:
+    """Sections that state any liability limit. An unapplied change to one could make it reach Customer."""
+
+    return {
+        item.piece.section
+        for item in readings
+        if item.piece.section and not item.piece.unapplied and _limits_in(name, item.piece.text, readings, item.piece)[1]
+    }
+
+
+# --- Which forecast the reduction percentage is measured against ------------------------
+# The scenario forecast is the rolling forecast that has the Firm Period. "Reduce the forecast
+# outside the Firm Period by up to 20%" names it only while the agreement has one forecast.
+
+_FORECAST_DEFINED = re.compile(
+    r"[\"\u201c](?:the\s+)?(?:(?:then-current|current|submitted|rolling)\s+)*forecast[\"\u201d]\s+(?:means|has|refers|shall\s+mean)\b|"
+    r"\bforecast\s+(?:means|refers\s+to|shall\s+mean)\b",
+    re.IGNORECASE,
+)
+_SAME_FORECAST = _compile(
+    _SECTION + r"[\"\u201c](?:Rolling )?Forecast[\"\u201d] means (?:the|Customer's) (?:(?:then-current|current) )?rolling forecast\."
+)
+_EARLIER = r"(?:prior|previous|preceding|last|earlier)"
+_OTHER_FORECAST = re.compile(
+    rf"\b(?:annual|yearly|quarterly|monthly|weekly|initial|original|binding|baseline|budget(?:ed)?|{_EARLIER})"
+    r"(?:[\s-]+(?!rolling\b|written\b|notice\b|of\b|forecasts?\b)[\w'\u2019]+){0,2}[\s-]+forecasts?\b|"
+    rf"\bforecasts?(?:\s+[\w-]+){{0,3}}\s+{_EARLIER}\s+(?!written\b|notice\b)",
+    re.IGNORECASE,
+)
+_NAMES_ROLLING = re.compile(r"\b(?:current|rolling)\b", re.IGNORECASE)
+
+
+def _competing_forecasts(readings: list[Reading], controlling: list[Reading], sku: str) -> list[Reading]:
+    stated = all(_NAMES_ROLLING.search(item.matches[0].role("baseline") or "") for item in controlling)
+    return [
+        item
+        for item in readings
+        if not item.matches
+        and not _limited_to_another_product(item.piece, sku)
+        and not _SAME_FORECAST.fullmatch(item.piece.text)
+        and (_FORECAST_DEFINED.search(item.piece.text) or (not stated and _OTHER_FORECAST.search(item.piece.text)))
+    ]
+
+
+# --- What "Excess and Obsolete" means -----------------------------------------------------
+# Both inventory clauses turn on this defined term. Without the reviewed definition, or beside any other
+# statement of what is Excess and Obsolete, neither can be valued.
+
+_EO_WORDS = r"(?:excess(?:\s+(?:and|or|&)\s+obsolete)?|obsolete|e\s*&\s*o)(?:\s+(?:inventory|materials?|stock))?"
+_EO_DEFINED = re.compile(
+    rf"[\"\u201c]{_EO_WORDS}[\"\u201d]|\b{_EO_WORDS}\s+(?:means?|refers?\s+to|shall\s+mean|has\s+the\s+meaning|includes?|excludes?)\b",
+    re.IGNORECASE,
+)
+_EO_MENTION = re.compile(r"\bobsolete\b|\be\s*&\s*o\b", re.IGNORECASE)
+_EO_CATEGORY = re.compile(
+    r"\bunique\s+(?:materials?|components?)\b|\bfinished\s+goods?\b|\b(?:standard|commodity)[\s-]+materials?\b", re.IGNORECASE
+)
+
+
+def _bears_on_eo_definition(text: str) -> bool:
+    """Defines the term, or speaks of Excess and Obsolete inventory in general rather than one category."""
+
+    return bool(
+        _EO_DEFINED.search(text)
+        or (_EO_MENTION.search(text) and not _EO_CATEGORY.search(text) and not _EO_OPENING.match(text))
+    )
 
 
 def _on_topic(name: str, text: str) -> bool:
@@ -645,16 +1009,19 @@ def resolve(
         piece = item.piece
         shape = item.matches[0].shape if item.matches else None
         owner = any(m.shape.determination == name and m.shape.role == "controlling" for m in item.matches)
+        limits = limits_liability(name, piece.text, readings, piece)
         reached = (
             owner
+            or limits
             or _on_topic(name, piece.text)
+            or (name in (EO, SM) and _bears_on_eo_definition(piece.text))
             or _cites(piece.text, owned)
             or (piece.detached and piece.section in owned)
         )
         if not reached:
             continue
         if shape is None:
-            if name != EO and _only_inventory_liability(piece):
+            if name != EO and not limits and _only_inventory_liability(piece):
                 continue
             if _limited_to_another_product(piece, sku):
                 scoped_away.append(item)
@@ -679,8 +1046,24 @@ def resolve(
 
     if withheld:
         # The clause that states the term explains the hold better than one that refers to it.
-        withheld.sort(key=lambda item: 0 if _on_topic(name, item.piece.text) else 1)
-        code, reason = _DIAGNOSE[name](withheld[0].piece, bool(controlling))
+        # A liability limit comes next, because it says why an otherwise supported clause is held.
+        withheld.sort(key=lambda item: (
+            not _on_topic(name, item.piece.text), not limits_liability(name, item.piece.text, readings, item.piece),
+        ))
+        first = withheld[0].piece
+        if (
+            name in (EO, SM) and not first.unapplied
+            and _bears_on_eo_definition(first.text) and not _LIABILITY.search(first.text)
+        ):
+            code, reason = (
+                "UNRESOLVED_REFERENCE",
+                f"{_where(first)[0].upper()}{_where(first)[1:]} bears on the definition of Excess and Obsolete and is not "
+                f"the supported definition, so {_OUTCOME[name]}.",
+            )
+        elif not _on_topic(name, first.text) and limits_liability(name, first.text, readings, first):
+            code, reason = _diagnose_limit(name, first)
+        else:
+            code, reason = _DIAGNOSE[name](first, bool(controlling))
         return hold(code, reason, withheld)
     if ambiguous:
         return hold("AMBIGUOUS_SHAPE", f"{_LABEL[name]} can be read in more than one supported way, so {_OUTCOME[name]}.", ambiguous)
@@ -715,10 +1098,31 @@ def resolve(
             )
         return hold("UNSUPPORTED_SHAPE", _MISSING[name], [])
 
+    if name == FLEX and (competing := _competing_forecasts(readings, controlling, sku)):
+        if competing[0].piece.unapplied:
+            return hold(*_unapplied(FLEX), [*competing, *controlling])
+        return hold(
+            "BASELINE_MISMATCH",
+            f"{_where(competing[0].piece)[0].upper()}{_where(competing[0].piece)[1:]} names another forecast, so the "
+            "baseline of the reduction percentage is not certain to be the scenario forecast and the reduction cannot "
+            "be determined.",
+            [*controlling, *competing],
+        )
+
     unresolved = _unresolved_reference(name, readings, controlling, context, flexibility_sections)
     if unresolved is not None:
         reason, item = unresolved
         return hold("UNRESOLVED_REFERENCE", reason, [item])
+
+    unlocated = [
+        item for item in controlling if any(source.start is None for source in item.piece.sources)
+    ]
+    if unlocated:
+        return hold(
+            "AMBIGUOUS_CITATION",
+            f"{_LABEL[name]} cannot be tied to one place in its source document, so {_OUTCOME[name]}.",
+            unlocated,
+        )
 
     order = [shape.shape_id for shape in REGISTRY]
     controlling.sort(key=lambda item: (
@@ -760,6 +1164,12 @@ def _unresolved_reference(
                         "definition in this agreement, so the reduction cannot be determined.",
                         item,
                     )
+    if name in (EO, SM) and not defined_by("CTX-EO-DEF-01"):
+        return (
+            f"No supported definition of Excess and Obsolete was found, and the cited clause depends on it, so "
+            f"{_OUTCOME[name]}.",
+            controlling[0],
+        )
     if name == EO:
         selected = flexibility_sections or set()
         for item in controlling:
@@ -840,7 +1250,7 @@ _APPROVAL = re.compile(r"\b(?:approv\w*|authoriz\w*|consent\w*)\b", re.IGNORECAS
 
 def _unapplied(name: str) -> Diagnosis:
     return (
-        "UNSUPPORTED_SHAPE",
+        "AMENDMENT_NOT_APPLIED",
         f"An amendment clause that may change {_TERM[name]} was not applied, so {_OUTCOME[name]}.",
     )
 
@@ -855,6 +1265,19 @@ _TERM = {
 
 def _where(piece: Piece) -> str:
     return "the preamble" if piece.section == "Preamble" else f"Section {piece.section}"
+
+
+def _diagnose_limit(name: str, piece: Piece) -> Diagnosis:
+    if piece.unapplied:
+        return (
+            "AMENDMENT_NOT_APPLIED",
+            f"An amendment clause that may limit Customer's liability was not applied, so {_OUTCOME[name]}.",
+        )
+    return (
+        "LIABILITY_LIMIT",
+        f"A liability limit in {_where(piece)} may reduce what Customer owes, and this reading cannot confirm that it "
+        f"does not apply, so {_OUTCOME[name]}.",
+    )
 
 
 def _diagnose_firm(piece: Piece, _has_supported: bool) -> Diagnosis:
@@ -1010,20 +1433,51 @@ def document_evidence(
     document_name: str,
     section: str | None,
     quote: str,
-) -> ClauseEvidence:
-    """Cite text found by a screen outside the registry."""
+    *,
+    start: int | None = None,
+) -> list[ClauseEvidence]:
+    """Cite text found outside the registry: at ``start`` when it is known, or else every place it appears."""
 
     for index, document in enumerate(analysis.documents):
         if document.document_id != document_id:
             continue
         text = normalize_newlines(document_texts[index]) if index < len(document_texts) else ""
-        start = text.find(quote)
-        return ClauseEvidence(
-            document_id=document_id, document_name=document_name, document_sha256=document.sha256, section=section,
-            quote=quote, start=start if start >= 0 else None, end=start + len(quote) if start >= 0 else None,
-            use="withheld",
-        )
+        found = [start] if start is not None else [m.start() for m in re.finditer(re.escape(quote), text)] if quote else []
+        return [
+            ClauseEvidence(
+                document_id=document_id, document_name=document_name, document_sha256=document.sha256, section=section,
+                quote=quote, start=place, end=None if place is None else place + len(quote),
+                location_note=NOT_LOCATED if place is None else None, use="withheld",
+            )
+            for place in (found or [None])
+        ]
     raise ValueError(f"{document_name} is not a document in this reading.")
+
+
+def locate(
+    analysis: AgreementAnalysis,
+    document_texts: list[str],
+    readings: list[Reading],
+    document_id: str,
+    section: str | None,
+    quote: str,
+) -> int | None:
+    """The one place a quote was taken from: its operative section, or else its only place in the document."""
+
+    places = {
+        source.start + offset
+        for item in readings
+        if not item.piece.unapplied and section is not None and item.piece.section == section
+        for source in item.piece.sources
+        if source.document_id == document_id and source.start is not None
+        and (offset := only_offset(source.quote, quote)) is not None
+    }
+    if len(places) == 1:
+        return places.pop()
+    for index, document in enumerate(analysis.documents):
+        if document.document_id == document_id and index < len(document_texts):
+            return only_offset(normalize_newlines(document_texts[index]), quote)
+    return None
 
 
 def term_evidence(name: DeterminationName, readings: list[Reading]) -> list[ClauseEvidence]:
@@ -1033,3 +1487,13 @@ def term_evidence(name: DeterminationName, readings: list[Reading]) -> list[Clau
         if not item.piece.unapplied and _on_topic(name, item.piece.text):
             return _evidence(item, "context")
     return []
+
+
+def price_text_evidence(readings: list[Reading], sku: str) -> list[ClauseEvidence]:
+    """Operative clauses that speak of price: those that name the product, or else all of them."""
+
+    priced = [
+        item for item in readings if not item.piece.unapplied and re.search(r"\bpric(?:e|es|ing)\b", item.piece.text, re.IGNORECASE)
+    ]
+    named = [item for item in priced if re.search(rf"\b{re.escape(sku)}\b", item.piece.text)]
+    return [entry for item in named or priced for entry in _evidence(item, "withheld")]

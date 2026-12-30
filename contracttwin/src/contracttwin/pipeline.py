@@ -23,7 +23,7 @@ from contracttwin.models import (
     Obligation,
     SectionSource,
 )
-from contracttwin.precedence import Ledger, PreparedDocument, SectionVersion, build_ledger
+from contracttwin.precedence import Ledger, PreparedDocument, SectionVersion, TextSpan, build_ledger
 from contracttwin.quote_check import review_candidates
 from contracttwin.textutil import MAX_DOCUMENT_CHARS, normalize_newlines, parse_iso_date, sha256_text, stable_id
 
@@ -53,6 +53,8 @@ class OperativeClause:
     text: str
     # Set only when an amendment changed the section word by word: the instruction and the lines it changed.
     sources: tuple[Citation, ...] = ()
+    # Where every character of ``text`` sits in the source documents.
+    spans: tuple[TextSpan, ...] = ()
 
 
 def analyze(request: AnalysisRequest) -> AgreementAnalysis:
@@ -337,6 +339,7 @@ def _operative_clauses(ledger: Ledger) -> list[OperativeClause]:
             document_name=version.document_name,
             text=version.text,
             sources=_line_citations(version),
+            spans=version.spans,
         )
         for version in versions
         if version.operative

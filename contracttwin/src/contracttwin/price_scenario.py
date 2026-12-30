@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -199,11 +199,25 @@ def evaluate_price_scenario(
     return base.model_copy(update=update)
 
 
+class UnitPriceReading(NamedTuple):
+    """One eligible unit price, or why there is none and the prices behind that."""
+
+    fact: Fact | None
+    reason: str = ""
+    code: Literal["UNSUPPORTED_SHAPE", "AMBIGUOUS_SHAPE"] | None = None
+    cited: tuple[Fact, ...] = ()
+
+
 def _eligible_unit_price(
     analysis: AgreementAnalysis,
     sku: str,
     document_texts: list[str],
 ) -> tuple[Fact | None, str]:
+    reading = read_unit_price(analysis, sku, document_texts)
+    return reading.fact, reading.reason
+
+
+def read_unit_price(analysis: AgreementAnalysis, sku: str, document_texts: list[str]) -> UnitPriceReading:
     facts = analysis.facts
     named = [
         fact
@@ -222,11 +236,12 @@ def _eligible_unit_price(
         # Prefer the conditional/tiered warning when that is why the rate was withheld.
         for warning in analysis.warnings:
             if "conditional or tiered pricing" in warning.lower():
-                return (
+                return UnitPriceReading(
                     None,
                     "The stated price is conditional or tiered, so the increase cannot be determined.",
+                    "UNSUPPORTED_SHAPE",
                 )
-        return None, f"No operative unit price was found for product {sku}."
+        return UnitPriceReading(None, f"No operative unit price was found for product {sku}.", "UNSUPPORTED_SHAPE")
 
     eligible: list[Fact] = []
     for fact in named:
@@ -234,33 +249,43 @@ def _eligible_unit_price(
         per_unit = fact.attributes.get("per_unit")
         quote = _clause_text(fact, document_texts)
         if currency != "USD":
-            return (
+            return UnitPriceReading(
                 None,
                 "The stated price is not an unconditional USD per-unit price, so the increase cannot be determined.",
+                "UNSUPPORTED_SHAPE",
+                (fact,),
             )
         if per_unit is not True:
-            return (
+            return UnitPriceReading(
                 None,
                 "The stated price is not an unconditional USD per-unit price, so the increase cannot be determined.",
+                "UNSUPPORTED_SHAPE",
+                (fact,),
             )
         if quote and _looks_per_thousand(quote):
-            return (
+            return UnitPriceReading(
                 None,
                 "The stated price is not an unconditional USD per-unit price, so the increase cannot be determined.",
+                "UNSUPPORTED_SHAPE",
+                (fact,),
             )
         if quote and _CONDITIONAL_CAP.search(quote):
-            return (
+            return UnitPriceReading(
                 None,
                 "The stated price is conditional or tiered, so the increase cannot be determined.",
+                "UNSUPPORTED_SHAPE",
+                (fact,),
             )
         eligible.append(fact)
 
     if len(eligible) != 1:
-        return (
+        return UnitPriceReading(
             None,
             f"More than one operative unit price applies to product {sku}, so the increase cannot be determined.",
+            "AMBIGUOUS_SHAPE",
+            tuple(eligible),
         )
-    return eligible[0], ""
+    return UnitPriceReading(eligible[0])
 
 
 def _sku_appears_in_texts(sku: str, document_texts: list[str], facts: list[Fact]) -> bool:

@@ -98,6 +98,10 @@ def entry(result, name: str):
     return next(item for item in result.clause_determinations if item.determination == name)
 
 
+def entry_outcome(result: dict, name: str) -> str:
+    return next(item["outcome"] for item in result["clause_determinations"] if item["determination"] == name)
+
+
 def assert_cited(result, name: str, code: str, quote: str | None, sources: list[str]):
     """The hold is labelled, versioned, and cites verbatim text at the stated offsets."""
 
@@ -150,8 +154,13 @@ def test_reviewed_positive_outputs_match_the_pre_registry_snapshot() -> None:
             ),
             **case["inputs"],
         ).model_dump()
+        # Citations gained offsets after the snapshot. Their words must not change.
+        for value in result.values():
+            if isinstance(value, dict) and "quote" in value:
+                assert value.pop("start") is not None and value.pop("end") is not None, value
+                assert value.pop("location_note") is None, value
         expected = dict(case["output"])
-        # Three reviewed differences, each narrower than before. Nothing else may change.
+        # Four reviewed differences, each narrower than before. Nothing else may change.
         if expected["standard_materials_withheld_reason"]:
             # 1. A line that was already withheld may be worded differently and now cites its clause.
             assert result["standard_materials_withheld_reason"] and result["standard_materials_citation"]
@@ -166,7 +175,12 @@ def test_reviewed_positive_outputs_match_the_pre_registry_snapshot() -> None:
             if "[unique-materials]" in case["test"]:
                 # 3. A waiver of unique-materials liability used to leave Section 4.1 valued.
                 assert expected["eo_trigger_met"] is True and result["eo_withheld_reason"]
-                expected.update(eo_trigger_met=False, eo_citation=None, eo_withheld_reason=result["eo_withheld_reason"])
+                expected.update(eo_citation=None, eo_withheld_reason=result["eo_withheld_reason"])
+        if result["determination"] == "supported" and entry_outcome(result, EO_DET) == "withheld":
+            # 4. A withheld E&O clause used to report its trigger as not met. It is unknown.
+            assert result["eo_trigger_met"] is None and result["eo_trigger_note"]
+            assert expected["combined_eo_value"] is None or "[unique-materials]" in case["test"]
+            expected.update(eo_trigger_met=None, eo_trigger_note=result["eo_trigger_note"])
         assert {key: result[key] for key in expected} == expected, case["test"]
 
 
@@ -468,7 +482,7 @@ def test_unregistered_clause_elsewhere_withholds(clause, name) -> None:
 ], ids=["firm-period", "flexibility", "section-only"])
 def test_amendment_wording_that_was_never_applied_withholds(instruction, name) -> None:
     amendment = f"{HEADER}{instruction}\n\n{END}"
-    assert_scenario_held(run(BASE, amendment), name, "UNSUPPORTED_SHAPE", instruction, [BASE, amendment])
+    assert_scenario_held(run(BASE, amendment), name, "AMENDMENT_NOT_APPLIED", instruction, [BASE, amendment])
 
 
 def test_unique_materials_waiver_beside_a_replacement_withholds_inventory_value() -> None:

@@ -192,4 +192,34 @@ try {
  assert.match(await page.getByTestId('forecast-scenario-submit').innerText(), /Check this reduction/);
  assert.equal(await page.getByTestId('reading-base').isDisabled(), false, 'Document selectors must not stay locked after an invalidated forecast scenario');
  console.log('PASS forecast scenario clears on input change and ignores late responses');
+
+ // Withheld terms: the real panel shows each reason code, reason, quote and source, and an unknown trigger is not "Not met".
+ const scenario = {
+  determination:'supported',status:'Exceeds stated flexibility',reason:null,product:'NW-100',forecastUnits:'10000',proposedReductionUnits:'3000',timing:'outside_firm_period',
+  firmPeriodDays:90,flexibilityPercent:'20',allowedReductionUnits:'2000',reductionWithinFlexibility:'2000',reductionBeyondFlexibility:'1000',remainingForecastUnits:'7000',
+  eoTriggerMet:null,eoTriggerNote:'Whether the E&O trigger is met cannot be determined because the E&O clause was withheld.',eoWithheldReason:'A liability limit may apply.',priceWithheldReason:'More than one price applies.',
+  withheldDeterminations:[
+   {determination:'eo_inventory_valuation',reasonCode:'LIABILITY_LIMIT',reason:'A liability limit may apply.',blockedBy:[],citations:[{quote:'9.1 Overall Cap. The aggregate shall not exceed USD 10,000.00.',originalFilename:'B.txt',section:'9.1',sourceDocumentId:'doc-B',start:100,end:162,locationNote:null}]},
+   {determination:'unit_price',reasonCode:'AMBIGUOUS_SHAPE',reason:'More than one price applies.',blockedBy:[],citations:[{quote:'2.1 Unit Prices.',originalFilename:'B.txt',section:'2.1',sourceDocumentId:'doc-B',start:null,end:null,locationNote:'Not in exactly one place.'}]},
+  ],
+  assumptionLabel:'Assumption',scenarioNote:'Synthetic',noticePointer:'Synthetic',
+ };
+ await page.unroute('**/reading/forecast-scenario').catch(()=>{});
+ await page.route('**/reading/forecast-scenario', route => route.fulfill({json:{ok:true,relianceRecord:false,approval:false,notes:[],scenario}}));
+ await page.getByTestId('forecast-scenario-submit').click();
+ const withheld = page.getByTestId('forecast-scenario-withheld-terms');
+ await withheld.waitFor();
+ assert.equal(await withheld.isVisible(), true);
+ assert.deepEqual(await page.getByTestId('forecast-scenario-reason-code').allInnerTexts(), ['LIABILITY_LIMIT','AMBIGUOUS_SHAPE']);
+ const withheldText = await withheld.innerText();
+ for (const shown of ['E&O inventory value','A liability limit may apply.','9.1 Overall Cap.','B.txt · Section 9.1 · characters 100–162','Unit price','Not in exactly one place.']) assert.ok(withheldText.includes(shown), `${shown} missing from ${withheldText}`);
+ assert.equal(await page.getByTestId('forecast-scenario-eo-trigger').innerText(), 'Cannot be determined');
+ assert.equal(await page.getByTestId('forecast-scenario-combined-eo').count(), 0);
+ if (process.env.WITHHELD_SCREENSHOT) await page.getByTestId('forecast-scenario-result').screenshot({ path: process.env.WITHHELD_SCREENSHOT });
+ for (const [met, shown] of [[true,'Met'],[false,'Not met']]) {
+  scenario.eoTriggerMet = met;
+  await page.getByTestId('forecast-scenario-submit').click();
+  await page.getByTestId('forecast-scenario-eo-trigger').getByText(shown, {exact:true}).waitFor();
+ }
+ console.log('PASS withheld terms show code, reason and source, and an unknown trigger is not shown as not met');
 } finally { await browser.close(); }
