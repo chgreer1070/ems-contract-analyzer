@@ -88,9 +88,25 @@ _SECTION_REPLACEMENT_MENTION = re.compile(
 )
 
 # A change this reader does not apply. "deleted and replaced" keeps its own warning.
+# Also catch standard/commodity-materials purchase-window or liability edits that never
+# name a section number — otherwise they are silently ignored and later readings can
+# keep pricing against the unamended window.
+# Soft wrap inside a sentence (one newline), not a blank-line paragraph break.
+_SOFT_WRAP = r"(?:[^\n]|\n(?!\n))"
 _UNREAD_CHANGE = re.compile(
     r"Section\s+\d+(?:\.\d+)*\b[^\n]{0,120}?\b(?:is|are)\s+(?:hereby\s+)?(?:amended|deleted|replaced|restated|struck)\b"
-    r"|\bsubstitut(?:e|ed|es|ing)\b",
+    r"|\bsubstitut(?:e|ed|es|ing)\b"
+    r"|\b(?:standard|commodity)[\s-]+materials?\b"
+    # Wrapped amendment lines and hyphenated "standard-materials" / "commodity-materials"
+    # must still surface as unread; soft-wrap gaps stay inside one sentence/paragraph.
+    rf"|\b(?:standard|commodity)[\s-]+materials?\b{_SOFT_WRAP}{{0,200}}?"
+    rf"(?:purchase\s+)?window\b{_SOFT_WRAP}{{0,160}}?"
+    r"\b(?:reduc(?:e|ed|es|ing)|amend(?:ed|s|ing)|chang(?:e|ed|es|ing)|replac(?:e|ed|es|ing)|set\s+to|shortened)\b"
+    rf"|\b(?:purchase\s+)?window\b{_SOFT_WRAP}{{0,120}}?\b(?:standard|commodity)[\s-]+materials?\b{_SOFT_WRAP}{{0,160}}?"
+    r"\b(?:reduc(?:e|ed|es|ing)|amend(?:ed|s|ing)|chang(?:e|ed|es|ing)|replac(?:e|ed|es|ing)|set\s+to|shortened)\b"
+    rf"|\b(?:standard|commodity)[\s-]+materials?\b{_SOFT_WRAP}{{0,200}}?"
+    rf"\b(?:excess\s+and\s+obsolete|e\s*&\s*o|liabilit(?:y|ies))\b{_SOFT_WRAP}{{0,160}}?"
+    r"\b(?:amend(?:ed|s|ing)|chang(?:e|ed|es|ing)|replac(?:e|ed|es|ing)|waiv(?:e|ed|es|ing)|exclud(?:e|ed|es|ing)|reduc(?:e|ed|es|ing))\b",
     re.IGNORECASE,
 )
 # The next amendment instruction, not a lettered sentence inside the new section.
@@ -101,6 +117,32 @@ NEXT_CLAUSE_RE = re.compile(
     rf"\n(?=(?:{_TEXT_BOX_LABEL})*[A-Z]\.\s+(?:Section\s+\d|The definition\b|Except\b))",
     re.IGNORECASE,
 )
+
+# A separate clause or list item inside a section body: "B.", "2.", or "(a)".
+_CLAUSE_MARKER = re.compile(rf"\s*(?:{_TEXT_BOX_LABEL})*(?:[A-Z]\.|\d+\.|\([A-Za-z0-9]+\))\s+(?=\S)")
+_MATERIALS_TARGET = re.compile(r"\b(?:(?:standard|commodity)[\s-]+materials?|section\s+4\.2)\b", re.IGNORECASE)
+_MATERIALS_EFFECT = re.compile(
+    r"\b(?:waiv\w*|releas\w*|exclu\w*|liab\w*|responsib\w*|obligat\w*|approv\w*|authoriz\w*|consent\w*|"
+    r"reimburs\w*|subject\s+to|condition\w*|unless|except\w*|purchase\s+window)\b",
+    re.IGNORECASE,
+)
+# "Such liability is waived." has no scope of its own, so inside the standard-materials
+# section it is held for review. "Liability for tooling" states another scope and is not.
+_UNSCOPED_REFERENCE = re.compile(
+    r"\b(?:(?:such|these|those|all|foregoing)\s+materials?|this\s+section|"
+    r"liabilit(?:y|ies)\b(?!\s+(?:for|under|with|arising|relating|related)\b)|"
+    r"excess\s+and\s+obsolete\b(?!\s+(?:unique|finished)\b))",
+    re.IGNORECASE,
+)
+# Wording that says the waiver it mentions does not reach these materials or is no longer in force.
+_NO_WAIVER_EFFECT = re.compile(
+    r"\b(?:this|that|such|the)\s+waiver\s+(?:does|shall)\s+not\s+(?:apply|extend)\b|"
+    r"\bwaiver\b.*\b(?:is|are)\s+(?:hereby\s+)?(?:rescinded|revoked|withdrawn|superseded)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_WAIVES = re.compile(r"\b(?:waives|(?:is|are)\s+(?:hereby\s+)?waived)\b", re.IGNORECASE)
+_QUOTATION = re.compile(r"\"[^\"]*\"|\u201c[^\u201d]*\u201d")
+_NOT_OPERATIVE_QUOTATION = re.compile(r"\b(?:for\s+reference\s+only|for\s+example|illustrat\w*|earlier\s+draft)\b", re.IGNORECASE)
 
 
 @dataclass
@@ -155,6 +197,9 @@ class Ledger:
     warnings: list[str] = field(default_factory=list)
     substitutions: list[AppliedSubstitution] = field(default_factory=list)
     amendment_dates: dict[str, date] = field(default_factory=dict)
+    # Standard-materials changes recorded inside a section body but not applied to the
+    # purchase window: (document_id, document_name, section or None, verbatim quote).
+    standard_materials_holds: list[tuple[str, str, str | None, str]] = field(default_factory=list)
 
 
 def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> Ledger:
@@ -190,7 +235,7 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
         applied = 0
         if not operations and _SECTION_REPLACEMENT_MENTION.search(amendment.text):
             ledger.warnings.append(
-                f"{amendment.name} mentions a replacement, but that replacement could not be read. The earlier section was left unchanged."
+                f"{amendment.name} mentions a replacement, but that replacement could not be read and was not applied. The earlier section was left unchanged."
             )
         elif _has_unparsed_change(amendment.text, substitutions, schedule_changes):
             if operations or substitutions:
@@ -232,7 +277,91 @@ def build_ledger(base: PreparedDocument, amendments: list[PreparedDocument]) -> 
         for reason in unresolved:
             lead = f"{amendment.name} was not applied in full." if applied else f"{amendment.name} was not applied."
             ledger.warnings.append(f"{lead} {reason}")
+    _hold_standard_materials_changes(ledger, base.document_id)
     return ledger
+
+
+def text_blocks(text: str) -> list[tuple[int, str]]:
+    """Paragraphs and marked clauses, each with the index of its first line."""
+
+    blocks: list[tuple[int, list[str]]] = []
+    fresh = True
+    for index, line in enumerate(text.split("\n")):
+        if not line.strip():
+            fresh = True
+            continue
+        if fresh or _CLAUSE_MARKER.match(line):
+            blocks.append((index, []))
+        blocks[-1][1].append(line)
+        fresh = False
+    return [(index, "\n".join(lines)) for index, lines in blocks]
+
+
+def _changes_standard_materials(block: str, *, in_materials_section: bool) -> bool:
+    """True when a clause may change who bears standard materials. Unclear scope counts."""
+
+    text = _CLAUSE_MARKER.sub("", block, count=1)
+    if _NOT_OPERATIVE_QUOTATION.search(text):
+        text = _QUOTATION.sub(" ", text)
+    sentences = re.split(r"(?<!No\.)(?<=[.;])\s+", text)
+    # "Standard Materials. Customer liability is waived." The heading sets the scope.
+    heading = sentences[0]
+    titled = bool(
+        len(heading.split()) <= 6
+        and _MATERIALS_TARGET.search(heading)
+        and not re.search(r"\b(?:is|are|shall|will|may|must)\b", heading, re.IGNORECASE)
+    )
+    return any(
+        _MATERIALS_EFFECT.search(sentence)
+        and (_WAIVES.search(sentence) or not _NO_WAIVER_EFFECT.search(sentence))
+        and (
+            titled
+            or _MATERIALS_TARGET.search(sentence)
+            or (in_materials_section and _UNSCOPED_REFERENCE.search(sentence))
+        )
+        for sentence in sentences
+    )
+
+
+def _hold_standard_materials_changes(ledger: Ledger, base_id: str) -> None:
+    """Record later clauses in a section body that change standard materials.
+
+    A replacement body runs to the next instruction this reader knows, so a separate
+    clause such as "B. Customer liability for standard materials is waived." is stored
+    inside it. The stored text stays verbatim; the clause is held for review instead.
+    """
+
+    for number, versions in ledger.versions.items():
+        for version in versions:
+            blocks = text_blocks(version.text)
+            if not blocks:
+                continue
+            opening = blocks[0][1]
+            in_materials_section = bool(_MATERIALS_TARGET.search(opening))
+            for position, (index, block) in enumerate(blocks[1:], start=1):
+                marked = bool(_CLAUSE_MARKER.match(block))
+                # Under a bare heading, the next plain paragraph is the clause itself.
+                if position == 1 and not marked and not _MATERIALS_EFFECT.search(opening):
+                    continue
+                separate = marked and version.document_id != base_id
+                # A replaced section takes its own text with it. A separate amendment clause
+                # stored under some other section is not undone by replacing that section.
+                if not version.operative and (in_materials_section or not separate):
+                    continue
+                if not _changes_standard_materials(block, in_materials_section=in_materials_section):
+                    continue
+                document_id, name, _section, raw = line_sources(version, index, block.split("\n", 1)[0])[0]
+                quote = block if version.line_sources is None else raw
+                hold = (document_id, name, None if separate else number, quote)
+                if hold in ledger.standard_materials_holds:
+                    continue
+                ledger.standard_materials_holds.append(hold)
+                warning = (
+                    f"{name} has a clause that changes the treatment of standard materials, but that clause "
+                    "was not applied to the purchase window. Review it before relying on that window."
+                )
+                if warning not in ledger.warnings:
+                    ledger.warnings.append(warning)
 
 
 def _in_stated_date_order(amendments: list[PreparedDocument]) -> list[tuple[date, PreparedDocument]]:
@@ -295,16 +424,36 @@ def _has_unparsed_change(text: str, substitutions: list["_Substitution"], schedu
     A recognized substitution that could not be applied gets its own warning, so it is not counted here.
     """
 
+    return bool(_UNREAD_CHANGE.search(unparsed_amendment_text(text, substitutions, schedule_lines)))
+
+
+def unparsed_amendment_text(
+    text: str,
+    substitutions: list["_Substitution"] | None = None,
+    schedule_lines: list[str] | None = None,
+) -> str:
+    """Mask parsed instructions; their application failures have separate warnings.
+
+    Keep newline boundaries so words from unrelated amendment instructions
+    cannot be joined into a false standard-materials change.
+    """
     covered = _covered_spans(text)
-    covered.extend((item.line_start, item.line_end) for item in substitutions)
+    substitutions = _substitutions(text) if substitutions is None else substitutions
+    if schedule_lines is None:
+        schedule_lines = _schedule_changes(text, _operations(text), substitutions)
+    # Keep the full line for citations, but never hide adjacent sentences.
+    # Malformed instructions already report the entire line in a specific warning.
+    covered.extend((item.line_start, item.line_end) for item in substitutions if item.problem)
+    covered.extend((item.start, item.instruction_end) for item in substitutions
+                   if item.instruction_end is not None)
     for line in schedule_lines:
         start = text.find(line)
         if start >= 0:
             covered.append((start, start + len(line)))
-    return any(
-        not any(start <= match.start() and match.end() <= end for start, end in covered)
-        for match in _UNREAD_CHANGE.finditer(text)
-    )
+    chars = list(text)
+    for start, end in covered:
+        chars[start:end] = ["\n" if char == "\n" else " " for char in chars[start:end]]
+    return "".join(chars)
 
 
 def _operations(text: str) -> list[tuple[int, str, str]]:
@@ -341,6 +490,7 @@ class _Substitution:
     new: str | None
     every: bool
     problem: str | None = None
+    instruction_end: int | None = None
 
 
 def _substitutions(text: str) -> list[_Substitution]:
@@ -372,6 +522,7 @@ def _read_substitution(line: str, line_start: int, line_end: int) -> _Substituti
         if match is not None:
             return _Substitution(
                 start=line_start + match.start(),
+                instruction_end=line_start + match.end(),
                 line_start=line_start,
                 line_end=line_end,
                 line=line,
@@ -387,6 +538,7 @@ def _read_substitution(line: str, line_start: int, line_end: int) -> _Substituti
         if len(parts) == 2 and parts[0].strip() and parts[1].strip():
             return _Substitution(
                 start=line_start + plain.start(),
+                instruction_end=line_start + plain.end(),
                 line_start=line_start,
                 line_end=line_end,
                 line=line,

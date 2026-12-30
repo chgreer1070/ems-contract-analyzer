@@ -74,6 +74,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       timing,
       uniqueMaterialsActualCostUsd,
       finishedGoodsUnits,
+      standardMaterialsActualCostUsd,
+      purchaseToDemandDays,
     } = parseForecastScenarioInputs(body);
     const ids = [baseDocumentId, ...amendmentDocumentIds];
     const loadSources = () =>
@@ -154,6 +156,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         timing,
         unique_materials_actual_cost_usd: uniqueMaterialsActualCostUsd,
         finished_goods_units: finishedGoodsUnits,
+        standard_materials_actual_cost_usd: standardMaterialsActualCostUsd,
+        purchase_to_demand_days: purchaseToDemandDays,
       },
       { apiKey },
     );
@@ -188,6 +192,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         eoTriggerMet: scenario.eo_trigger_met,
         eoTriggerNote: scenario.eo_trigger_note,
         standardMaterialsNote: scenario.standard_materials_note,
+        standardMaterialsStatus: scenario.standard_materials_status,
+        standardMaterialsWindowDays: scenario.standard_materials_window_days,
+        standardMaterialsValue: scenario.standard_materials_value,
+        standardMaterialsWithheldReason: scenario.standard_materials_withheld_reason,
         priceWithheldReason: scenario.price_withheld_reason,
         eoWithheldReason: scenario.eo_withheld_reason,
         flexibilityCitation: projectScenarioCitation(scenario.flexibility_citation, reading.documents),

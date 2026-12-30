@@ -1121,6 +1121,8 @@ test("CT-05 forecast reduction scenario shows Harborline within/exceeds flexibil
       timing: "outside_firm_period" | "inside_firm_period";
       uniqueMaterialsActualCostUsd?: string;
       finishedGoodsUnits?: string;
+      standardMaterialsActualCostUsd?: string;
+      purchaseToDemandDays?: string;
     };
     const req = buildMatterReadingRequest({
       documents: readingDocs,
@@ -1140,6 +1142,8 @@ test("CT-05 forecast reduction scenario shows Harborline within/exceeds flexibil
         timing: body.timing,
         unique_materials_actual_cost_usd: body.uniqueMaterialsActualCostUsd ?? null,
         finished_goods_units: body.finishedGoodsUnits ? Number(body.finishedGoodsUnits) : null,
+        standard_materials_actual_cost_usd: body.standardMaterialsActualCostUsd ?? null,
+        purchase_to_demand_days: body.purchaseToDemandDays ?? null,
       },
       { apiKey },
     );
@@ -1173,6 +1177,10 @@ test("CT-05 forecast reduction scenario shows Harborline within/exceeds flexibil
           eoTriggerMet: scenario.eo_trigger_met,
           eoTriggerNote: scenario.eo_trigger_note,
           standardMaterialsNote: scenario.standard_materials_note,
+          standardMaterialsStatus: scenario.standard_materials_status,
+          standardMaterialsWindowDays: scenario.standard_materials_window_days,
+          standardMaterialsValue: scenario.standard_materials_value,
+          standardMaterialsWithheldReason: scenario.standard_materials_withheld_reason,
           priceWithheldReason: scenario.price_withheld_reason,
           eoWithheldReason: scenario.eo_withheld_reason,
           flexibilityCitation: projectScenarioCitation(scenario.flexibility_citation, req.documents),
@@ -1264,6 +1272,27 @@ test("CT-05 forecast reduction scenario shows Harborline within/exceeds flexibil
   await expect(page.getByTestId("forecast-scenario-firm-quote")).toContainText("120");
   await saveVerifiedScreenshot("ct05-ac2-harborline-amendment-exceeds-eo.png");
 
+  // CT-07-AC1: standard materials within the 60-day purchase window
+  await page.getByTestId("forecast-scenario-standard-cost").fill("3000.00");
+  await page.getByTestId("forecast-scenario-purchase-days").fill("45");
+  await page.getByTestId("forecast-scenario-submit").click();
+  await expect(page.getByTestId("forecast-scenario-assumption")).toContainText('Assumption — "Your inputs, not from the contract"');
+  await expect(page.getByTestId("forecast-scenario-combined-eo")).toHaveText("USD 9,460.00");
+  await expect(page.getByTestId("forecast-scenario-standard-status")).toHaveText("Within the standard-materials purchase window");
+  await expect(page.getByTestId("forecast-scenario-standard-window")).toHaveText("60 days");
+  await expect(page.getByTestId("forecast-scenario-standard-value")).toHaveText("USD 3,000.00");
+  await expect(page.getByTestId("forecast-scenario-standard-quote")).toContainText("Section 4.2");
+  await saveVerifiedScreenshot("ct07-ac1-standard-materials-within-window.png");
+
+  // CT-07-AC2: outside the purchase window — no dollar value, never "owes nothing"
+  await page.getByTestId("forecast-scenario-purchase-days").fill("61");
+  await page.getByTestId("forecast-scenario-submit").click();
+  await expect(page.getByTestId("forecast-scenario-standard-status")).toHaveText("Outside the standard-materials purchase window");
+  await expect(page.getByTestId("forecast-scenario-standard-value")).toHaveCount(0);
+  await expect(page.getByTestId("forecast-scenario-standard-materials")).toContainText("not met");
+  await expect(page.getByTestId("forecast-scenario-standard-materials")).not.toContainText("owes nothing");
+  await saveVerifiedScreenshot("ct07-ac2-standard-materials-outside-window.png");
+
   // CT-05-AC4(f): inside Firm Period on base + Amendment No. 1
   await page.getByTestId("forecast-scenario-timing").selectOption("inside_firm_period");
   await page.getByTestId("forecast-scenario-submit").click();
@@ -1272,11 +1301,16 @@ test("CT-05 forecast reduction scenario shows Harborline within/exceeds flexibil
   await expect(page.getByTestId("forecast-scenario-supported")).toHaveCount(0);
   await saveVerifiedScreenshot("ct05-ac4f-inside-firm-period-cannot-be-determined.png");
 
-  // CT-05-AC5: changing an input clears the displayed result
+  // CT-05-AC5 / CT-07-AC5: changing an input clears the displayed result
   await page.getByTestId("forecast-scenario-timing").selectOption("outside_firm_period");
   await page.getByTestId("forecast-scenario-submit").click();
   await expect(page.getByTestId("forecast-scenario-result")).toBeVisible();
   await page.getByTestId("forecast-scenario-reduction").fill("2500");
+  await expect(page.getByTestId("forecast-scenario-result")).toHaveCount(0);
+  await page.getByTestId("forecast-scenario-reduction").fill("3000");
+  await page.getByTestId("forecast-scenario-submit").click();
+  await expect(page.getByTestId("forecast-scenario-result")).toBeVisible();
+  await page.getByTestId("forecast-scenario-standard-cost").fill("2500.00");
   await expect(page.getByTestId("forecast-scenario-result")).toHaveCount(0);
   await saveVerifiedScreenshot("ct05-ac5-cleared-on-input-change.png");
 });

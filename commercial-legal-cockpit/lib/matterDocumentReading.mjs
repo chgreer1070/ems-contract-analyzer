@@ -194,6 +194,32 @@ export function parseForecastScenarioInputs(body) {
     }
   }
 
+  let standardMaterialsActualCostUsd = null;
+  if (
+    Object.prototype.hasOwnProperty.call(body, "standardMaterialsActualCostUsd") &&
+    body.standardMaterialsActualCostUsd !== null &&
+    body.standardMaterialsActualCostUsd !== undefined &&
+    body.standardMaterialsActualCostUsd !== ""
+  ) {
+    standardMaterialsActualCostUsd = parseUsdCost(
+      body.standardMaterialsActualCostUsd,
+      "Standard materials actual cost must be a non-negative USD amount with at most two decimals.",
+    );
+  }
+
+  let purchaseToDemandDays = null;
+  if (
+    Object.prototype.hasOwnProperty.call(body, "purchaseToDemandDays") &&
+    body.purchaseToDemandDays !== null &&
+    body.purchaseToDemandDays !== undefined &&
+    body.purchaseToDemandDays !== ""
+  ) {
+    purchaseToDemandDays = parseNonNegativeWholeUnits(
+      body.purchaseToDemandDays,
+      "Days between purchase and the forecast demand date must be a non-negative whole number.",
+    );
+  }
+
   return {
     product: product.trim(),
     forecastUnits,
@@ -201,6 +227,8 @@ export function parseForecastScenarioInputs(body) {
     timing,
     uniqueMaterialsActualCostUsd,
     finishedGoodsUnits,
+    standardMaterialsActualCostUsd,
+    purchaseToDemandDays,
   };
 }
 

@@ -271,3 +271,6 @@ class AgreementAnalysis(BaseModel):
     exposure: ExposureSummary
     rejected: list[RejectedCandidate]
     warnings: list[str]
+    # Used in memory to cite a hold. Not part of the saved or returned reading;
+    # the matching entry in ``warnings`` is.
+    standard_materials_holds: list[Citation] = Field(default_factory=list, exclude=True)

@@ -25,6 +25,8 @@ export function parseForecastScenarioInputs(body: unknown): {
   timing: "outside_firm_period" | "inside_firm_period";
   uniqueMaterialsActualCostUsd: string | null;
   finishedGoodsUnits: number | null;
+  standardMaterialsActualCostUsd: string | null;
+  purchaseToDemandDays: number | null;
 };
 
 export type MatterReadingDocument = {

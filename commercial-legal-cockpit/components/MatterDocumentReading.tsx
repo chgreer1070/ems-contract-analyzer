@@ -76,6 +76,13 @@ type ForecastScenarioResult = {
   eoTriggerMet: boolean | null;
   eoTriggerNote: string | null;
   standardMaterialsNote: string | null;
+  standardMaterialsStatus:
+    | "Within the standard-materials purchase window"
+    | "Outside the standard-materials purchase window"
+    | null;
+  standardMaterialsWindowDays: number | null;
+  standardMaterialsValue: string | null;
+  standardMaterialsWithheldReason: string | null;
   priceWithheldReason: string | null;
   eoWithheldReason: string | null;
   flexibilityCitation: PriceScenarioCitation | null;
@@ -393,6 +400,8 @@ function ForecastReductionScenarioSection({
   timing,
   uniqueMaterialsCost,
   finishedGoodsUnits,
+  standardMaterialsCost,
+  purchaseToDemandDays,
   busy,
   error,
   result,
@@ -402,6 +411,8 @@ function ForecastReductionScenarioSection({
   onTimingChange,
   onUniqueMaterialsCostChange,
   onFinishedGoodsUnitsChange,
+  onStandardMaterialsCostChange,
+  onPurchaseToDemandDaysChange,
   onSubmit,
 }: {
   products: string[];
@@ -411,6 +422,8 @@ function ForecastReductionScenarioSection({
   timing: "" | "outside_firm_period" | "inside_firm_period";
   uniqueMaterialsCost: string;
   finishedGoodsUnits: string;
+  standardMaterialsCost: string;
+  purchaseToDemandDays: string;
   busy: boolean;
   error: string | null;
   result: ForecastScenarioResult | null;
@@ -420,6 +433,8 @@ function ForecastReductionScenarioSection({
   onTimingChange: (value: "" | "outside_firm_period" | "inside_firm_period") => void;
   onUniqueMaterialsCostChange: (value: string) => void;
   onFinishedGoodsUnitsChange: (value: string) => void;
+  onStandardMaterialsCostChange: (value: string) => void;
+  onPurchaseToDemandDaysChange: (value: string) => void;
   onSubmit: () => void;
 }) {
   return (
@@ -509,6 +524,30 @@ function ForecastReductionScenarioSection({
             style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
           />
         </label>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Standard materials actual cost (USD, optional)
+          <input
+            data-testid="forecast-scenario-standard-cost"
+            type="text"
+            inputMode="decimal"
+            placeholder="3000.00"
+            value={standardMaterialsCost}
+            onChange={(event) => onStandardMaterialsCostChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          />
+        </label>
+        <label style={{ fontSize: 13, fontWeight: 700 }}>
+          Days between purchase and forecast demand date (optional)
+          <input
+            data-testid="forecast-scenario-purchase-days"
+            type="text"
+            inputMode="numeric"
+            placeholder="45"
+            value={purchaseToDemandDays}
+            onChange={(event) => onPurchaseToDemandDaysChange(event.target.value)}
+            style={{ display: "block", marginTop: 4, padding: 8, width: "100%", boxSizing: "border-box" }}
+          />
+        </label>
         <button
           type="button"
           data-testid="forecast-scenario-submit"
@@ -575,8 +614,31 @@ function ForecastReductionScenarioSection({
               {result.eoWithheldReason ? (
                 <div data-testid="forecast-scenario-eo-withheld">E&O dollars withheld — {result.eoWithheldReason}</div>
               ) : null}
+              {result.standardMaterialsStatus ? (
+                <div>
+                  Standard materials:{" "}
+                  <strong data-testid="forecast-scenario-standard-status">{result.standardMaterialsStatus}</strong>
+                </div>
+              ) : null}
+              {result.standardMaterialsWindowDays != null ? (
+                <div>
+                  Standard-materials purchase window:{" "}
+                  <strong data-testid="forecast-scenario-standard-window">{result.standardMaterialsWindowDays} days</strong>
+                </div>
+              ) : null}
+              {result.standardMaterialsValue ? (
+                <div>
+                  Standard materials value:{" "}
+                  <strong data-testid="forecast-scenario-standard-value">{result.standardMaterialsValue}</strong>
+                </div>
+              ) : null}
               {result.standardMaterialsNote ? (
                 <div data-testid="forecast-scenario-standard-materials">{result.standardMaterialsNote}</div>
+              ) : null}
+              {result.standardMaterialsWithheldReason ? (
+                <div data-testid="forecast-scenario-standard-withheld">
+                  Standard materials withheld — {result.standardMaterialsWithheldReason}
+                </div>
               ) : null}
             </div>
           )}
@@ -767,6 +829,8 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
   const [forecastTiming, setForecastTiming] = useState<"" | "outside_firm_period" | "inside_firm_period">("");
   const [forecastUniqueCost, setForecastUniqueCost] = useState("");
   const [forecastFinishedGoods, setForecastFinishedGoods] = useState("");
+  const [forecastStandardCost, setForecastStandardCost] = useState("");
+  const [forecastPurchaseDays, setForecastPurchaseDays] = useState("");
   const [forecastScenario, setForecastScenario] = useState<ForecastScenarioResult | null>(null);
   const [forecastScenarioError, setForecastScenarioError] = useState<string | null>(null);
   const readingGenerationRef = useRef(0);
@@ -811,6 +875,8 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
     setForecastTiming("");
     setForecastUniqueCost("");
     setForecastFinishedGoods("");
+    setForecastStandardCost("");
+    setForecastPurchaseDays("");
   }
 
   useEffect(() => {
@@ -933,6 +999,8 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
         timing: "outside_firm_period" | "inside_firm_period";
         uniqueMaterialsActualCostUsd?: string;
         finishedGoodsUnits?: string;
+        standardMaterialsActualCostUsd?: string;
+        purchaseToDemandDays?: string;
       } = {
         baseDocumentId: baseId,
         amendmentDocumentIds: amendmentIds,
@@ -943,6 +1011,8 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
       };
       if (forecastUniqueCost.trim()) payload.uniqueMaterialsActualCostUsd = forecastUniqueCost.trim();
       if (forecastFinishedGoods.trim()) payload.finishedGoodsUnits = forecastFinishedGoods.trim();
+      if (forecastStandardCost.trim()) payload.standardMaterialsActualCostUsd = forecastStandardCost.trim();
+      if (forecastPurchaseDays.trim()) payload.purchaseToDemandDays = forecastPurchaseDays.trim();
       const response = await fetch(`/api/matters/${matterId}/reading/forecast-scenario`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1212,6 +1282,8 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
               timing={forecastTiming}
               uniqueMaterialsCost={forecastUniqueCost}
               finishedGoodsUnits={forecastFinishedGoods}
+              standardMaterialsCost={forecastStandardCost}
+              purchaseToDemandDays={forecastPurchaseDays}
               busy={busyTarget === "forecast-scenario"}
               error={forecastScenarioError}
               result={forecastScenario}
@@ -1238,6 +1310,14 @@ function MatterDocumentReadingForMatter({ matterId }: { matterId: string }) {
               onFinishedGoodsUnitsChange={(value) => {
                 clearForecastScenario();
                 setForecastFinishedGoods(value);
+              }}
+              onStandardMaterialsCostChange={(value) => {
+                clearForecastScenario();
+                setForecastStandardCost(value);
+              }}
+              onPurchaseToDemandDaysChange={(value) => {
+                clearForecastScenario();
+                setForecastPurchaseDays(value);
               }}
               onSubmit={() => void checkForecastScenario()}
             />

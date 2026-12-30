@@ -15,7 +15,7 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from contracttwin.ingest import MAX_DOCUMENTS, MAX_UPLOAD_BYTES, Extraction, IngestError, extract_upload
 from contracttwin.llm import OptionalLlmExtractor
@@ -182,6 +182,8 @@ def create_app() -> FastAPI:
                 timing=timing,
                 unique_materials_actual_cost_usd=unique_cost,
                 finished_goods_units=finished_goods,
+                standard_materials_actual_cost_usd=body.standard_materials_actual_cost_usd,
+                purchase_to_demand_days=body.purchase_to_demand_days,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -329,6 +331,16 @@ class ForecastScenarioRequest(BaseModel):
     timing: str
     unique_materials_actual_cost_usd: str | int | float | None = None
     finished_goods_units: int | None = None
+    standard_materials_actual_cost_usd: str | int | float | None = None
+    purchase_to_demand_days: str | int | None = None
+
+    @field_validator("standard_materials_actual_cost_usd", "purchase_to_demand_days", mode="before")
+    @classmethod
+    def _reject_bool_standard_materials_inputs(cls, value: object) -> object:
+        # JSON true/false must not become 1/0. The core API rejects Python bools too.
+        if isinstance(value, bool):
+            raise ValueError("Boolean values are not accepted for standard-materials inputs.")
+        return value
 
 
 def require_api_key(
